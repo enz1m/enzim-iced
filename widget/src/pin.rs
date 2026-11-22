@@ -133,7 +133,9 @@ where
     fn layout(&mut self, tree: &mut widget::Tree, renderer: &Renderer, limits: &layout::Limits) {
         let limits = limits.width(self.width).height(self.height);
 
-        let available = limits.bounds() - Size::new(self.position.x, self.position.y);
+        // enzUI mobile: lay the content out in the full bounds; a pinned element that is
+        // being slid in from the right (Home Screen pages) must not be squeezed by its offset.
+        let available = limits.bounds();
 
         self.content.as_widget_mut().layout(
             &mut tree.children[0],
