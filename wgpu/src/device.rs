@@ -47,6 +47,14 @@ impl Health {
     /// wgpu holds one callback per device, so this is called once, where the
     /// device is wrapped in an [`Engine`](crate::Engine).
     pub(crate) fn watch(device: &wgpu::Device) -> std::sync::Arc<Self> {
+        // enzUI mobile: wgpu's default handler panics on any uncaptured error. Some drivers fail
+        // Surface::configure transiently (Mesa's Turnip: "Failed to wait for GPU to come idle")
+        // while another client loads the GPU, and a panic there takes the whole application
+        // down. Log instead; the next frame reconfigures the surface.
+        device.on_uncaptured_error(std::sync::Arc::new(|error: wgpu::Error| {
+            log::error!("wgpu error (non-fatal): {error}");
+            eprintln!("wgpu error (non-fatal): {error}");
+        }));
         let health = std::sync::Arc::new(Self::default());
         let watcher = std::sync::Arc::downgrade(&health);
         device.set_device_lost_callback(move |reason, message| {
