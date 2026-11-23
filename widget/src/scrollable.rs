@@ -1890,45 +1890,185 @@ struct State {
     touch_content_owns: bool,
     /// Whether the animation continues with smooth scrolling off.
     fling: bool,
+    /// enzUI mobile: the fling's path, when it follows Android's spline.
+    spline: Option<SplineFling>,
 }
 
-/// Tracks the scrolling velocity of a finger, in offset pixels per second.
+/// Tracks the scrolling velocity of a finger, in offset pixels per second
+/// (enzUI mobile: after Android's `VelocityTracker`). Touch moves arrive in
+/// per-frame batches without timestamps, so a speed taken over the last few
+/// milliseconds swings widely; instead a least-squares fit over the last
+/// 100 ms (Android's horizon and history size) gives the velocity.
 #[derive(Debug, Clone, Copy)]
 struct TouchTracker {
-    /// When the velocity was last sampled.
+    /// When the finger last moved.
     sampled: Instant,
-    /// The scroll moved since `sampled`, not yet folded into `velocity`.
-    pending: Vector,
     velocity: Vector,
+    /// Where the scroll is (summed moves) at each recent sample, oldest first.
+    samples: [(Instant, Vector); FLING_TRACK_SAMPLES],
+    len: usize,
+    position: Vector,
 }
+
+/// Android's `VelocityTracker` horizon and history size.
+const FLING_TRACK_HORIZON: f32 = 0.1;
+const FLING_TRACK_SAMPLES: usize = 20;
 
 impl TouchTracker {
     fn new(now: Instant) -> Self {
         Self {
             sampled: now,
-            pending: Vector::ZERO,
             velocity: Vector::ZERO,
+            samples: [(now, Vector::ZERO); FLING_TRACK_SAMPLES],
+            len: 1,
+            position: Vector::ZERO,
         }
     }
 
-    /// Records a scroll of `delta` at `now`. Moves closer together than a
-    /// sample interval accumulate, so events batched into one frame do not
-    /// read as an enormous speed.
+    /// Records a scroll of `delta` at `now`.
     fn record(&mut self, delta: Vector, now: Instant) {
-        self.pending += delta;
-        let elapsed = (now - self.sampled).as_secs_f32();
-        if elapsed < FLING_SAMPLE_INTERVAL {
-            return;
+        self.position += delta;
+        // A long pause means the finger rested: only what follows counts.
+        if (now - self.sampled).as_secs_f32() > FLING_IDLE {
+            self.samples[0] = (self.sampled, self.position - delta);
+            self.len = 1;
         }
-        let instant = self.pending * (1.0 / elapsed);
-        // A long pause means the finger rested: start over from this move.
-        self.velocity = if elapsed > FLING_IDLE {
-            instant
-        } else {
-            self.velocity * 0.25 + instant * 0.75
-        };
-        self.pending = Vector::ZERO;
         self.sampled = now;
+        let last = self.samples[self.len - 1].0;
+        if (now - last).as_secs_f32() < 0.002 {
+            // Moves handled in the same batch are one sample (its last position).
+            self.samples[self.len - 1] = (now, self.position);
+        } else {
+            if self.len == FLING_TRACK_SAMPLES {
+                self.samples.copy_within(1.., 0);
+                self.len -= 1;
+            }
+            self.samples[self.len] = (now, self.position);
+            self.len += 1;
+        }
+        // Only the horizon counts.
+        let keep_from = self.samples[..self.len]
+            .iter()
+            .position(|(t, _)| (now - *t).as_secs_f32() <= FLING_TRACK_HORIZON)
+            .unwrap_or(self.len - 1);
+        if keep_from > 0 {
+            self.samples.copy_within(keep_from..self.len, 0);
+            self.len -= keep_from;
+        }
+        self.velocity = Vector::new(
+            Self::slope(&self.samples[..self.len], now, |v| v.x),
+            Self::slope(&self.samples[..self.len], now, |v| v.y),
+        );
+    }
+
+    /// The slope of a least-squares line through one axis over time (the
+    /// samples of the last 100 ms). Android fits a quadratic (LSQ2) to
+    /// hardware-timestamped events; ours are timed when handled, and that
+    /// jitter makes the quadratic's end slope swing (a steady 1000 px/s swipe
+    /// can read 750), where the line holds within ~10 %.
+    fn slope(samples: &[(Instant, Vector)], now: Instant, axis: impl Fn(Vector) -> f32) -> f32 {
+        let n = samples.len();
+        if n < 2 {
+            return 0.0;
+        }
+        let pts = samples.iter().map(|(t, p)| (-(now - *t).as_secs_f64(), f64::from(axis(*p))));
+        let mt = pts.clone().map(|p| p.0).sum::<f64>() / n as f64;
+        let mx = pts.clone().map(|p| p.1).sum::<f64>() / n as f64;
+        let var: f64 = pts.clone().map(|p| (p.0 - mt).powi(2)).sum();
+        if var <= 1e-12 {
+            return 0.0;
+        }
+        let v = pts.map(|p| (p.0 - mt) * (p.1 - mx)).sum::<f64>() / var;
+        if v.is_finite() { v as f32 } else { 0.0 }
+    }
+}
+
+/// A running touch fling along Android's deceleration spline (enzUI mobile).
+#[derive(Debug, Clone, Copy)]
+struct SplineFling {
+    start: Point,
+    /// The whole fling, before the content edges clip it.
+    travel: Vector,
+    started: Instant,
+    /// Seconds.
+    duration: f32,
+}
+
+/// Android's `SPLINE_POSITION` table (`SplineOverScroller`'s static block):
+/// the distance covered at each time step, with `START_TENSION` 0.5 and
+/// `END_TENSION` 1.0.
+fn fling_spline_table() -> &'static [f32; FLING_SPLINE_SAMPLES + 1] {
+    static TABLE: std::sync::OnceLock<[f32; FLING_SPLINE_SAMPLES + 1]> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        const START_TENSION: f32 = 0.5;
+        const END_TENSION: f32 = 1.0;
+        let p1 = START_TENSION * FLING_INFLEXION;
+        let p2 = 1.0 - END_TENSION * (1.0 - FLING_INFLEXION);
+        let mut table = [0.0; FLING_SPLINE_SAMPLES + 1];
+        let mut x_min = 0.0f32;
+        for (i, slot) in table.iter_mut().enumerate().take(FLING_SPLINE_SAMPLES) {
+            let alpha = i as f32 / FLING_SPLINE_SAMPLES as f32;
+            let mut x_max = 1.0f32;
+            let (mut x, mut coef);
+            loop {
+                x = x_min + (x_max - x_min) / 2.0;
+                coef = 3.0 * x * (1.0 - x);
+                let tx = coef * ((1.0 - x) * p1 + x * p2) + x * x * x;
+                if (tx - alpha).abs() < 1e-5 || x_max - x_min < 1e-7 {
+                    break;
+                }
+                if tx > alpha {
+                    x_max = x;
+                } else {
+                    x_min = x;
+                }
+            }
+            *slot = coef * ((1.0 - x) * START_TENSION + x) + x * x * x;
+        }
+        table[FLING_SPLINE_SAMPLES] = 1.0;
+        table
+    })
+}
+
+impl SplineFling {
+    /// Android's fling distance (px) and duration (s) for a speed (px/s).
+    fn distance_and_duration(speed: f32) -> (f32, f32) {
+        let l = (FLING_INFLEXION * speed / (FLING_FRICTION * FLING_PHYSICAL_COEFF)).ln();
+        let rate = FLING_DECELERATION_RATE;
+        let distance = FLING_FRICTION * FLING_PHYSICAL_COEFF * (rate / (rate - 1.0) * l).exp();
+        let duration = (l / (rate - 1.0)).exp();
+        (distance, duration)
+    }
+
+    /// Distance fraction covered and its rate (fraction per unit of time
+    /// progress) at time progress `t` in `[0, 1]`, interpolated like Android.
+    fn progress(t: f32) -> (f32, f32) {
+        let table = fling_spline_table();
+        let t = t.clamp(0.0, 1.0);
+        let n = FLING_SPLINE_SAMPLES as f32;
+        let index = ((n * t) as usize).min(FLING_SPLINE_SAMPLES - 1);
+        let t_inf = index as f32 / n;
+        let d_inf = table[index];
+        let rate = (table[index + 1] - d_inf) * n;
+        (d_inf + (t - t_inf) * rate, rate)
+    }
+
+    fn position(&self, now: Instant) -> Point {
+        let t = (now.saturating_duration_since(self.started)).as_secs_f32() / self.duration;
+        let (f, _) = Self::progress(t);
+        Point::new(self.start.x + self.travel.x * f, self.start.y + self.travel.y * f)
+    }
+
+    /// Velocity (px/s) at `now` along the fling's largest dimension, signed
+    /// like [`State::animated_velocity`].
+    fn speed(&self, now: Instant) -> f32 {
+        let t = (now.saturating_duration_since(self.started)).as_secs_f32() / self.duration;
+        if t >= 1.0 {
+            return 0.0;
+        }
+        let (_, rate) = Self::progress(t);
+        let main = if self.travel.x.abs() > self.travel.y.abs() { self.travel.x } else { self.travel.y };
+        rate * main / self.duration
     }
 }
 
@@ -2119,6 +2259,7 @@ impl Default for State {
             touch_past_slop: false,
             touch_content_owns: false,
             fling: false,
+            spline: None,
         }
     }
 }
@@ -2528,19 +2669,26 @@ const SMOOTH_SCROLL_RETARGET_VELOCITY_BOUND: f32 = 2.5;
 /// Chromium's.
 const SMOOTH_SCROLL_SLOPE_CLAMP: f32 = 1000.0;
 
-/// Touch flings (enzICED). A lifted finger keeps the content moving with its
-/// last velocity, decelerating along the smooth scrolling curve: the distance
-/// is the velocity times `FLING_TIME_CONSTANT`, and the initial slope is kept
-/// at or below `1 / SMOOTH_SCROLL_BEZIER_X1`, where the curve eases out
-/// without overshooting its target.
-const FLING_TIME_CONSTANT: f32 = 0.33;
-const FLING_DURATION: f32 = 0.78;
-/// The slowest lift (offset pixels per second) that flings, and the fastest
-/// speed a fling starts with.
-const FLING_MIN_SPEED: f32 = 250.0;
+/// Touch flings (enzICED; enzUI mobile: Android's model). A lifted finger keeps
+/// the content moving and decelerates it like Android's `OverScroller`
+/// (`SplineOverScroller`): the distance and duration grow with the speed (a
+/// fast flick travels much further and coasts longer, a gentle one barely
+/// moves), and the position follows Android's deceleration spline. Offsets are
+/// logical pixels, which Android's formula treats as dp (it is density-free in
+/// dp).
+const FLING_MIN_SPEED: f32 = 100.0;
+/// Android's `ViewConfiguration` maximum fling velocity (8000 dp/s).
 const FLING_MAX_SPEED: f32 = 8000.0;
-/// The shortest interval (seconds) a velocity sample spans.
-const FLING_SAMPLE_INTERVAL: f32 = 0.008;
+/// `ViewConfiguration.getScrollFriction()`.
+const FLING_FRICTION: f32 = 0.015;
+/// `SplineOverScroller`: `INFLEXION`, `DECELERATION_RATE = ln(0.78) / ln(0.9)`,
+/// and the physical coefficient at 160 ppi (one dp per pixel):
+/// gravity (9.80665 m/s²) × 39.37 in/m × 160 ppi × 0.84.
+const FLING_INFLEXION: f32 = 0.35;
+const FLING_DECELERATION_RATE: f32 = 2.358_201_7;
+const FLING_PHYSICAL_COEFF: f32 = 9.806_65 * 39.37 * 160.0 * 0.84;
+/// Samples of Android's spline table.
+const FLING_SPLINE_SAMPLES: usize = 100;
 /// A finger that rested longer than this (seconds) before lifting does not
 /// fling.
 const FLING_IDLE: f32 = 0.06;
@@ -2675,6 +2823,7 @@ impl State {
         now: Instant,
     ) {
         self.fling = false;
+        self.spline = None;
         let current = Point::new(
             self.offset_x.absolute(bounds.width, content.width),
             self.offset_y.absolute(bounds.height, content.height),
@@ -2725,6 +2874,8 @@ impl State {
         // the current velocity
         let start = self.animated_position(now);
         let velocity = self.animated_velocity(now);
+        // enzUI mobile: from here on a fling continues as an ordinary segment
+        self.spline = None;
         let new = Vector::new(
             target.destination.x - start.x,
             target.destination.y - start.y,
@@ -2850,6 +3001,30 @@ impl State {
         let Some(target) = self.target else {
             return false;
         };
+
+        // enzUI mobile: a fling follows Android's spline until it ends or meets an edge
+        if let Some(fling) = self.spline {
+            let t = now.saturating_duration_since(fling.started).as_secs_f32() / fling.duration;
+            let free = fling.position(now);
+            let at = Point::new(
+                Self::clamp_offset(free.x, bounds.width, content.width),
+                Self::clamp_offset(free.y, bounds.height, content.height),
+            );
+            let hit_edge = (at.x - free.x).abs() > 0.01 || (at.y - free.y).abs() > 0.01;
+            if t >= 1.0 || hit_edge {
+                self.offset_x = target.x;
+                self.offset_y = target.y;
+                self.target = None;
+                self.last_frame = None;
+                self.spline = None;
+                return false;
+            }
+            self.offset_x = Offset::Absolute(at.x);
+            self.offset_y = Offset::Absolute(at.y);
+            self.last_frame = Some(now);
+            return true;
+        }
+
         let started = self.segment.started;
 
         let t = (now - started).as_secs_f32();
@@ -2887,6 +3062,7 @@ impl State {
         self.target = None;
         self.last_frame = None;
         self.fling = false;
+        self.spline = None;
     }
 
     /// Whether a touch fling is still running.
@@ -2912,48 +3088,55 @@ impl State {
             return false;
         }
         let velocity = velocity * (speed.min(FLING_MAX_SPEED) / speed);
+        let speed = speed.min(FLING_MAX_SPEED);
         let current = Point::new(
             self.offset_x.absolute(bounds.width, content.width),
             self.offset_y.absolute(bounds.height, content.height),
         );
-        let destination = Vector::new(
-            Self::clamp_offset(
-                current.x + velocity.x * FLING_TIME_CONSTANT,
-                bounds.width,
-                content.width,
-            ),
-            Self::clamp_offset(
-                current.y + velocity.y * FLING_TIME_CONSTANT,
-                bounds.height,
-                content.height,
-            ),
-        );
-        let travel = Vector::new(destination.x - current.x, destination.y - current.y);
-        // The segment's speed is measured along its largest dimension.
-        let (distance, speed) = if travel.x.abs() > travel.y.abs() {
-            (travel.x.abs(), velocity.x.abs())
-        } else {
-            (travel.y.abs(), velocity.y.abs())
-        };
-        if distance < 1.0 || speed < 1.0 {
+        // Android's distance and duration for this speed, along the finger's direction
+        let (distance, duration) = SplineFling::distance_and_duration(speed);
+        if !distance.is_finite() || distance < 1.0 || duration <= 0.0 {
             return false;
         }
-        let max_slope = 1.0 / SMOOTH_SCROLL_BEZIER_X1;
-        let mut duration = FLING_DURATION;
-        let mut slope = speed * duration / distance;
-        if slope > max_slope {
-            // An edge cut the fling short: arrive sooner, still at the
-            // finger's speed.
-            duration = (max_slope * distance / speed).max(SMOOTH_SCROLL_FRAME_DELAY);
-            slope = max_slope;
+        let travel = velocity * (distance / speed);
+        // Where it comes to rest; the content edges stop it on the way
+        let destination = Vector::new(
+            Self::clamp_offset(current.x + travel.x, bounds.width, content.width),
+            Self::clamp_offset(current.y + travel.y, bounds.height, content.height),
+        );
+        let landed = Vector::new(destination.x - current.x, destination.y - current.y);
+        if landed.x.abs() < 1.0 && landed.y.abs() < 1.0 {
+            return false;
         }
         self.target = Some(Target::absolute(destination));
-        self.segment = Segment {
-            start: current,
-            started: now,
-            duration,
-            slope,
-        };
+        let clipped = (landed.x - travel.x).abs() > 0.5 || (landed.y - travel.y).abs() > 0.5;
+        if clipped {
+            // An edge cuts the fling short: rather than slam into it at speed (Android
+            // hides that under its stretch effect, iOS bounces), ease into the edge along
+            // the smooth scrolling curve, starting at the finger's speed
+            let (distance, main_speed) = if landed.x.abs() > landed.y.abs() {
+                (landed.x.abs(), velocity.x.abs())
+            } else {
+                (landed.y.abs(), velocity.y.abs())
+            };
+            let max_slope = 1.0 / SMOOTH_SCROLL_BEZIER_X1;
+            let mut duration = duration;
+            let mut slope = main_speed * duration / distance.max(1.0);
+            if slope > max_slope {
+                duration = (max_slope * distance / main_speed.max(1.0)).max(SMOOTH_SCROLL_FRAME_DELAY);
+                slope = max_slope;
+            }
+            self.segment = Segment { start: current, started: now, duration, slope };
+            self.spline = None;
+        } else {
+            self.segment = Segment {
+                start: current,
+                started: now,
+                duration,
+                slope: 0.0,
+            };
+            self.spline = Some(SplineFling { start: current, travel, started: now, duration });
+        }
         self.last_frame = Some(now);
         self.source = Some(Source::Touch);
         self.fling = true;
@@ -2963,6 +3146,7 @@ impl State {
     /// Lands any in-progress smooth scrolling animation on its target at once
     /// (enzICED), for when smooth scrolling is turned off mid-flight.
     fn settle(&mut self) {
+        self.spline = None;
         if let Some(target) = self.target.take() {
             self.offset_x = target.x;
             self.offset_y = target.y;
@@ -2986,6 +3170,9 @@ impl State {
         let Some(target) = self.target else {
             return Point::ORIGIN;
         };
+        if let Some(fling) = self.spline {
+            return fling.position(now);
+        }
 
         let started = self.segment.started;
 
@@ -3005,6 +3192,9 @@ impl State {
         let Some(target) = self.target else {
             return 0.0;
         };
+        if let Some(fling) = self.spline {
+            return fling.speed(now);
+        }
 
         let started = self.segment.started;
 
@@ -4720,6 +4910,29 @@ mod scroll_timing_tests {
     use super::*;
 
     #[test]
+    fn fling_distance_and_duration_match_android() {
+        // Reference values from Android's SplineOverScroller formula (friction 0.015, dp)
+        for (speed, distance, duration) in [
+            (500.0, 58.32, 0.3333),
+            (1000.0, 194.31, 0.5552),
+            (2000.0, 647.4, 0.9249),
+            (4000.0, 2156.95, 1.5407),
+            (8000.0, 7186.36, 2.5666),
+        ] {
+            let (d, t) = SplineFling::distance_and_duration(speed);
+            assert!((d - distance).abs() / distance < 0.002, "{speed}: {d} vs {distance}");
+            assert!((t - duration).abs() / duration < 0.002, "{speed}: {t} vs {duration}");
+        }
+        // Android's SPLINE_POSITION table
+        let table = fling_spline_table();
+        for (i, expected) in [(1, 0.02856), (10, 0.274), (50, 0.85841), (90, 0.99581)] {
+            assert!((table[i] - expected).abs() < 2e-4, "{i}: {}", table[i]);
+        }
+        assert!(table[0] < 1e-4); // Android's bisection stops within 1e-5 of 0 too
+        assert_eq!(table[FLING_SPLINE_SAMPLES], 1.0);
+    }
+
+    #[test]
     fn lifted_swipe_flings_and_eases_to_rest() {
         let bounds = Rectangle::with_size(Size::new(800.0, 200.0));
         let content = Size::new(800.0, 3000.0);
@@ -4738,14 +4951,19 @@ mod scroll_timing_tests {
         assert!(state.fling(tracker, bounds, content, lifted));
         assert!(state.flinging());
         let destination = state.destination(bounds, content).y;
-        assert!((destination - 2000.0 * FLING_TIME_CONSTANT).abs() < 1.0);
-        // The fling starts at the finger's speed and slows without overshoot.
-        assert!((state.animated_velocity(lifted) - 2000.0).abs() < 20.0);
+        // Android's distance for 2000 px/s
+        assert!((destination - 647.4).abs() < 2.0, "{destination}");
+        // It starts at the finger's speed and slows to rest without overshoot
+        assert!((state.animated_velocity(lifted) - 2000.0).abs() < 40.0);
         let mut previous = 0.0;
-        for ms in (16..800).step_by(16) {
+        let mut previous_step = f32::MAX;
+        for ms in (16..1200).step_by(16) {
             let _ = state.step(lifted + Duration::from_millis(ms), bounds, content);
             let y = state.offset_y.absolute(bounds.height, content.height);
             assert!(y >= previous && y <= destination + 0.01);
+            // decelerating: each frame moves no further than the one before
+            assert!(y - previous <= previous_step + 0.5);
+            previous_step = y - previous;
             previous = y;
         }
         assert!(!state.flinging());
@@ -4753,6 +4971,94 @@ mod scroll_timing_tests {
             state.offset_y.absolute(bounds.height, content.height),
             destination
         );
+    }
+
+    #[test]
+    fn velocity_survives_batched_untimed_moves() {
+        // A steady 2000 px/s flick: the finger reports every 4 ms, but the moves are
+        // handled in per-frame batches (~16 ms, jittered), timed when handled
+        let started = Instant::now();
+        let mut tracker = TouchTracker::new(started);
+        let jitter = [3u64, 0, 6, 1, 5, 2, 4, 0];
+        let mut pending = 0.0;
+        let mut finger_ms = 0u64;
+        for (frame, j) in (1..=8u64).zip(jitter) {
+            while finger_ms + 4 <= frame * 16 {
+                finger_ms += 4;
+                pending += 8.0; // 2000 px/s × 4 ms
+            }
+            let handled = started + Duration::from_millis(frame * 16 + j);
+            // a batch: several moves handled back to back
+            let parts = 3.0;
+            for _ in 0..3 {
+                tracker.record(Vector::new(0.0, pending / parts), handled);
+            }
+            pending = 0.0;
+        }
+        let v = tracker.velocity.y;
+        assert!((v - 2000.0).abs() < 300.0, "{v}");
+    }
+
+    #[test]
+    fn velocity_of_a_logged_device_swipe() {
+        // Samples (ms before the lift, px) logged on a touch device for an injected steady
+        // 1000 px/s swipe (100 px in 100 ms; the touch slop ate the first ~12 px)
+        let samples = [(-97i64, 0.0f32), (-87, 14.0), (-77, 22.0), (-57, 43.0), (-39, 50.0), (-20, 78.0), (0, 88.0)];
+        let now = Instant::now() + Duration::from_secs(1);
+        let at = |ms: i64| now - Duration::from_millis((-ms) as u64);
+        let mut tracker = TouchTracker::new(at(samples[0].0));
+        let mut last = 0.0;
+        for (ms, y) in &samples[1..] {
+            tracker.record(Vector::new(0.0, y - last), at(*ms));
+            last = *y;
+        }
+        let v = tracker.velocity.y;
+        assert!((800.0..1050.0).contains(&v), "{v}");
+    }
+
+    #[test]
+    fn clipped_fling_eases_into_the_edge() {
+        let bounds = Rectangle::with_size(Size::new(800.0, 200.0));
+        let content = Size::new(800.0, 650.0); // 450 px to scroll, a 3000 px/s fling wants ~1250
+        let started = Instant::now();
+        let mut tracker = TouchTracker::new(started);
+        for frame in 1..=6 {
+            tracker.record(Vector::new(0.0, 30.0), started + Duration::from_millis(frame * 10));
+        }
+        let mut state = State::new();
+        let lifted = started + Duration::from_millis(62);
+        assert!(state.fling(tracker, bounds, content, lifted));
+        assert_eq!(state.destination(bounds, content).y, 450.0);
+        assert!((state.animated_velocity(lifted) - 3000.0).abs() < 300.0);
+        let (mut previous, mut previous_step) = (0.0, f32::MAX);
+        for ms in (8..1500).step_by(8) {
+            let _ = state.step(lifted + Duration::from_millis(ms), bounds, content);
+            let y = state.offset_y.absolute(bounds.height, content.height);
+            assert!(y >= previous && y <= 450.0 + 0.01);
+            assert!(y - previous <= previous_step + 0.5, "speeds up at {ms} ms");
+            previous_step = y - previous;
+            previous = y;
+        }
+        assert_eq!(previous, 450.0);
+    }
+
+    #[test]
+    fn fast_flicks_travel_much_further_than_gentle_ones() {
+        let bounds = Rectangle::with_size(Size::new(800.0, 200.0));
+        let content = Size::new(800.0, 100_000.0);
+        let travel = |per_10ms: f32| {
+            let started = Instant::now();
+            let mut tracker = TouchTracker::new(started);
+            for frame in 1..=6 {
+                tracker.record(Vector::new(0.0, per_10ms), started + Duration::from_millis(frame * 10));
+            }
+            let mut state = State::new();
+            assert!(state.fling(tracker, bounds, content, started + Duration::from_millis(65)));
+            state.destination(bounds, content).y
+        };
+        let gentle = travel(10.0); // 1000 px/s
+        let fast = travel(40.0); // 4000 px/s
+        assert!(fast > gentle * 8.0, "{gentle} → {fast}");
     }
 
     #[test]
