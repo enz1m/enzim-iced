@@ -101,6 +101,8 @@ where
     /// Resolves [`Self::smooth_scroll`] from the theme at each draw (enzICED).
     smooth_scroll_policy: Option<Box<dyn Fn(&Theme) -> bool + 'a>>,
     click_to_scroll: bool,
+    /// enzUI mobile: whether the start edge (top / left) rubber-bands
+    overscroll_start: bool,
     content: Element<'a, Message, Theme, Renderer>,
     on_scroll: Option<Box<dyn Fn(Scroll) -> Action<Message> + 'a>>,
     /// Whether a horizontal-only viewport change notifies `on_scroll` on the
@@ -140,6 +142,7 @@ where
             smooth_scroll: false,
             smooth_scroll_policy: None,
             click_to_scroll: false,
+            overscroll_start: true,
             content: content.into(),
             on_scroll: None,
             class: Theme::default(),
@@ -431,6 +434,15 @@ where
     /// By default, it is disabled.
     pub fn click_to_scroll(mut self, click_to_scroll: bool) -> Self {
         self.click_to_scroll = click_to_scroll;
+        self
+    }
+
+    /// enzUI mobile: whether the start edge (top / left) rubber-bands (on by default). Off for
+    /// a list whose pull past the start belongs to something else: a panel that a pull down
+    /// at the top closes, so its list doesn't stretch and spring back while the panel leaves.
+    #[must_use]
+    pub fn overscroll_start(mut self, on: bool) -> Self {
+        self.overscroll_start = on;
         self
     }
 
@@ -867,6 +879,7 @@ where
                 Interaction::AutoScrolling { .. } | Interaction::RailHeld(_)
             )
             || state.target.is_some()
+            || state.bounce.is_some()
             || state.hover_hold.is_some()
             || tree.children.first().is_none_or(Tree::has_frame_interest)
     }
@@ -1017,6 +1030,18 @@ where
 
         let child = layout.children(&tree.children).next().unwrap();
         let content = child.size();
+
+        // enzUI mobile: page-sized scrollables with something to scroll rubber-band at their
+        // edges (iOS); a small nested one keeps handing its edge to the scrollable around it
+        state.overscroll_start = self.overscroll_start;
+        state.overscroll_axes = (
+            self.direction.horizontal().is_some()
+                && content.width > bounds.width + 0.5
+                && bounds.width >= viewport.width * OVERSCROLL_PAGE_SHARE,
+            self.direction.vertical().is_some()
+                && content.height > bounds.height + 0.5
+                && bounds.height >= viewport.height * OVERSCROLL_PAGE_SHARE,
+        );
 
         // enzICED: rails keep clear of the rounded corners around them,
         // measured here, where the clips are known (see `corner_clearance`).
@@ -1892,6 +1917,18 @@ struct State {
     fling: bool,
     /// enzUI mobile: the fling's path, when it follows Android's spline.
     spline: Option<SplineFling>,
+    /// enzUI mobile: how far the content is drawn past its edge (iOS rubber band), per axis:
+    /// negative past the start, positive past the end. Added to the drawn translation only.
+    overscroll: Vector,
+    /// enzUI mobile: the finger's travel past the edge behind `overscroll` (before resistance)
+    overscroll_raw: Vector,
+    /// enzUI mobile: the spring taking `overscroll` back to zero: its velocity and last step
+    bounce: Option<(Vector, Instant)>,
+    /// enzUI mobile: the axes that rubber-band (x, y), decided at each update: scrollable
+    /// content in a page-sized scrollable (a small nested one hands its edge to its parent)
+    overscroll_axes: (bool, bool),
+    /// enzUI mobile: [`Scrollable::overscroll_start`], latched at each update
+    overscroll_start: bool,
 }
 
 /// Tracks the scrolling velocity of a finger, in offset pixels per second
@@ -1908,6 +1945,35 @@ struct TouchTracker {
     samples: [(Instant, Vector); FLING_TRACK_SAMPLES],
     len: usize,
     position: Vector,
+}
+
+/// enzUI mobile: a scrollable at least this share of its viewport (a page, not a small nested
+/// list) rubber-bands at its edges
+const OVERSCROLL_PAGE_SHARE: f32 = 0.75;
+/// enzUI mobile: the spring bringing a stretched page back (critically damped: ~0.45 s home)
+const OVERSCROLL_STIFFNESS: f32 = 170.0;
+/// enzUI mobile: the most speed a fling carries past the edge (px/s)
+const OVERSCROLL_MAX_SPEED: f32 = 3200.0;
+/// iOS's rubber-band coefficient
+const RUBBER_BAND_C: f32 = 0.55;
+
+/// iOS's rubber band: travel `x` past the edge of a `d`-long viewport moves the content
+/// `(1 - 1 / (x·c/d + 1))·d`: one for one at first, ever stiffer, never past `d`
+fn rubber_band(x: f32, d: f32) -> f32 {
+    if x == 0.0 || d <= 0.0 {
+        return 0.0;
+    }
+    let m = x.abs();
+    (1.0 - 1.0 / (m * RUBBER_BAND_C / d + 1.0)) * d * x.signum()
+}
+
+/// The travel that stretches the content by `v`
+fn rubber_band_inverse(v: f32, d: f32) -> f32 {
+    if v == 0.0 || d <= 0.0 {
+        return 0.0;
+    }
+    let m = v.abs().min(d * 0.999);
+    (d / (d - m) - 1.0) * d / RUBBER_BAND_C * v.signum()
 }
 
 /// Android's `VelocityTracker` horizon and history size.
@@ -2260,6 +2326,11 @@ impl Default for State {
             touch_content_owns: false,
             fling: false,
             spline: None,
+            overscroll: Vector::ZERO,
+            overscroll_raw: Vector::ZERO,
+            bounce: None,
+            overscroll_axes: (false, false),
+            overscroll_start: true,
         }
     }
 }
@@ -3002,6 +3073,17 @@ impl State {
             return false;
         };
 
+        // enzUI mobile: frames stopped mid-animation (the window was hidden, the app suspended
+        // in the background): stop where the content was last shown. Resuming on the time
+        // that passed jumped the page to the fling's end on the first frame back, so an app
+        // reopened "scrolled further" than it was left
+        if let Some(last) = self.last_frame {
+            if now.saturating_duration_since(last) > Duration::from_millis(500) {
+                self.cancel();
+                return false;
+            }
+        }
+
         // enzUI mobile: a fling follows Android's spline until it ends or meets an edge
         if let Some(fling) = self.spline {
             let t = now.saturating_duration_since(fling.started).as_secs_f32() / fling.duration;
@@ -3012,11 +3094,28 @@ impl State {
             );
             let hit_edge = (at.x - free.x).abs() > 0.01 || (at.y - free.y).abs() > 0.01;
             if t >= 1.0 || hit_edge {
-                self.offset_x = target.x;
-                self.offset_y = target.y;
+                // enzUI mobile: the speed left at the edge carries the content past it, then
+                // the spring brings it back (iOS)
+                let carry = if hit_edge && t < 1.0 {
+                    let len = (fling.travel.x * fling.travel.x + fling.travel.y * fling.travel.y).sqrt().max(1e-3);
+                    let speed = fling.speed(now).abs().min(OVERSCROLL_MAX_SPEED);
+                    let v = Vector::new(fling.travel.x / len * speed, fling.travel.y / len * speed);
+                    let edge_ok = |d: f32| d > 0.0 || self.overscroll_start;
+                    Vector::new(
+                        if self.overscroll_axes.0 && (at.x - free.x).abs() > 0.01 && edge_ok(v.x) { v.x } else { 0.0 },
+                        if self.overscroll_axes.1 && (at.y - free.y).abs() > 0.01 && edge_ok(v.y) { v.y } else { 0.0 },
+                    )
+                } else {
+                    Vector::ZERO
+                };
+                self.offset_x = Offset::Absolute(at.x);
+                self.offset_y = Offset::Absolute(at.y);
                 self.target = None;
                 self.last_frame = None;
                 self.spline = None;
+                if carry != Vector::ZERO {
+                    self.release_overscroll(carry);
+                }
                 return false;
             }
             self.offset_x = Offset::Absolute(at.x);
@@ -3110,7 +3209,11 @@ impl State {
         }
         self.target = Some(Target::absolute(destination));
         let clipped = (landed.x - travel.x).abs() > 0.5 || (landed.y - travel.y).abs() > 0.5;
-        if clipped {
+        // enzUI mobile: where the edge rubber-bands the fling runs into it and bounces
+        let edge_ok = |d: f32| d > 0.0 || self.overscroll_start;
+        let bounces = (self.overscroll_axes.0 && (landed.x - travel.x).abs() > 0.5 && edge_ok(travel.x))
+            || (self.overscroll_axes.1 && (landed.y - travel.y).abs() > 0.5 && edge_ok(travel.y));
+        if clipped && !bounces {
             // An edge cuts the fling short: rather than slam into it at speed (Android
             // hides that under its stretch effect, iOS bounces), ease into the edge along
             // the smooth scrolling curve, starting at the finger's speed
@@ -3152,6 +3255,107 @@ impl State {
             self.offset_y = target.y;
             self.last_frame = None;
         }
+    }
+
+    /// enzUI mobile: a touch drag by `delta`. Where an axis rubber-bands, travel past the edge
+    /// stretches the content with iOS's resistance; travel back takes the stretch up first.
+    fn drag(&mut self, delta: Vector<f32>, bounds: Rectangle, content: Size) {
+        let (ax, ay) = self.overscroll_axes;
+        if !ax && !ay && self.overscroll == Vector::ZERO {
+            self.scroll(delta, bounds, content);
+            return;
+        }
+        self.cancel();
+        self.bounce = None;
+        let start_ok = self.overscroll_start;
+        let axis = |offset: f32, raw: f32, d: f32, max: f32, allow: bool| -> (f32, f32) {
+            let (mut raw, mut d) = (raw, d);
+            if raw != 0.0 {
+                let r = raw + d;
+                if r != 0.0 && r.signum() == raw.signum() {
+                    return (offset, r);
+                }
+                // back inside: the rest scrolls
+                raw = 0.0;
+                d = r;
+            }
+            let _ = raw;
+            let n = offset + d;
+            if n < 0.0 {
+                (0.0, if allow && start_ok { n } else { 0.0 })
+            } else if n > max {
+                (max, if allow { n - max } else { 0.0 })
+            } else {
+                (n, 0.0)
+            }
+        };
+        if bounds.height < content.height || self.overscroll_raw.y != 0.0 {
+            let max = (content.height - bounds.height).max(0.0);
+            let cur = self.offset_y.absolute(bounds.height, content.height);
+            let (o, r) = axis(cur, self.overscroll_raw.y, delta.y, max, ay);
+            self.offset_y = Offset::Absolute(o);
+            self.overscroll_raw.y = r;
+        }
+        if bounds.width < content.width || self.overscroll_raw.x != 0.0 {
+            let max = (content.width - bounds.width).max(0.0);
+            let cur = self.offset_x.absolute(bounds.width, content.width);
+            let (o, r) = axis(cur, self.overscroll_raw.x, delta.x, max, ax);
+            self.offset_x = Offset::Absolute(o);
+            self.overscroll_raw.x = r;
+        }
+        self.overscroll = Vector::new(
+            rubber_band(self.overscroll_raw.x, bounds.width),
+            rubber_band(self.overscroll_raw.y, bounds.height),
+        );
+    }
+
+    /// enzUI mobile: let the stretched content go, `velocity` (px/s) carrying it further first
+    fn release_overscroll(&mut self, velocity: Vector) {
+        self.overscroll_raw = Vector::ZERO;
+        self.bounce = Some((velocity, Instant::now()));
+    }
+
+    /// enzUI mobile: a finger landing on a bouncing page holds it where it is
+    fn catch_bounce(&mut self, bounds: Rectangle) {
+        if self.bounce.take().is_some() || self.overscroll != Vector::ZERO {
+            self.overscroll_raw = Vector::new(
+                rubber_band_inverse(self.overscroll.x, bounds.width),
+                rubber_band_inverse(self.overscroll.y, bounds.height),
+            );
+        }
+    }
+
+    /// enzUI mobile: no stretch (a page change, a programmatic scroll)
+    fn clear_overscroll(&mut self) {
+        self.overscroll = Vector::ZERO;
+        self.overscroll_raw = Vector::ZERO;
+        self.bounce = None;
+    }
+
+    /// enzUI mobile: one step of the spring taking the stretch back (critically damped, iOS's
+    /// feel); frames that stopped for a while (window hidden) end it at rest
+    fn step_bounce(&mut self, now: Instant) {
+        let Some((mut v, last)) = self.bounce else { return };
+        let gap = now.saturating_duration_since(last).as_secs_f32();
+        if gap > 0.5 {
+            self.clear_overscroll();
+            return;
+        }
+        let mut left = gap.min(0.05);
+        let mut x = self.overscroll;
+        let (k, c) = (OVERSCROLL_STIFFNESS, 2.0 * OVERSCROLL_STIFFNESS.sqrt());
+        while left > 0.0 {
+            let dt = left.min(1.0 / 240.0);
+            left -= dt;
+            v = v + (x * -k - v * c) * dt;
+            x = x + v * dt;
+        }
+        if x.x.abs() < 0.5 && x.y.abs() < 0.5 && v.x.abs() < 8.0 && v.y.abs() < 8.0 {
+            self.clear_overscroll();
+            return;
+        }
+        self.overscroll = x;
+        self.bounce = Some((v, now));
     }
 
     /// Clamps an absolute scroll offset to the range in which the given content
@@ -3613,6 +3817,7 @@ impl State {
         source: Source,
     ) {
         self.source = Some(source);
+        self.clear_overscroll();
 
         if !self.should_scroll_smoothly(animation) {
             self.cancel();
@@ -3657,6 +3862,7 @@ impl State {
         source: Source,
     ) {
         self.source = Some(source);
+        self.clear_overscroll();
 
         if !self.should_scroll_smoothly(animation) {
             self.cancel();
@@ -3781,6 +3987,7 @@ impl State {
             {
                 interact.scroll = Some(notification);
             }
+            self.step_bounce(*now);
 
             translation = self.translation(direction, bounds, content);
             self.last_translation = translation;
@@ -3825,7 +4032,7 @@ impl State {
                 }
             }
 
-            if self.target.is_some() {
+            if self.target.is_some() || self.bounce.is_some() {
                 interact.request_redraw = true;
             } else if let Interaction::AutoScrolling {
                 origin,
@@ -4084,7 +4291,11 @@ impl State {
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
                 | Event::Touch(touch::Event::FingerLifted { .. } | touch::Event::FingerLost { .. })
         ) {
-            if let Event::Touch(touch::Event::FingerLifted { .. }) = event
+            if matches!(event, Event::Touch(_)) && self.overscroll_raw != Vector::ZERO {
+                // let go while stretched: it springs back (no fling)
+                self.release_overscroll(Vector::ZERO);
+                update.request_redraw = true;
+            } else if let Event::Touch(touch::Event::FingerLifted { .. }) = event
                 && matches!(self.interaction, Interaction::TouchScrolling(_))
                 && let Some(tracker) = self.touch
                 && self.fling(tracker, bounds, content, Instant::now())
@@ -4213,6 +4424,8 @@ impl State {
                         if self.flinging() {
                             self.cancel();
                         }
+                        // ... and a bounce: the finger holds the stretched content
+                        self.catch_bounce(bounds);
                         self.interaction = Interaction::TouchScrolling(position);
                         self.touch = Some(TouchTracker::new(Instant::now()));
                         update.capture = true;
@@ -4241,8 +4454,9 @@ impl State {
                         );
 
                         let before = self.destination(bounds, content);
+                        let over_before = self.overscroll;
 
-                        self.scroll(direction.align(delta), bounds, content);
+                        self.drag(direction.align(delta), bounds, content);
 
                         let moved = self.destination(bounds, content) - before;
                         self.touch
@@ -4258,10 +4472,12 @@ impl State {
                         // enzUI #562: capture only when the finger moved this
                         // scrollable, so an edge-bound child hands the rest of
                         // the gesture to its ancestor.
-                        if self.destination(bounds, content) != before {
+                        if self.destination(bounds, content) != before || self.overscroll != over_before {
                             update.capture = true;
                             update.keep_touch = true;
-                            self.touch_scroll_travel += moved.x.abs() + moved.y.abs();
+                            self.touch_scroll_travel += moved.x.abs() + moved.y.abs()
+                                + (self.overscroll - over_before).x.abs()
+                                + (self.overscroll - over_before).y.abs();
                         }
                     }
                     _ => {
@@ -4340,16 +4556,24 @@ impl State {
     }
 
     fn translation(&self, direction: Direction, bounds: Rectangle, content: Size) -> Vector {
+        // enzUI mobile: the rubber band moves the content past its edge (an End-anchored axis
+        // runs the other way)
+        let past = |over: f32, alignment: Anchor| match alignment {
+            Anchor::Start => over,
+            Anchor::End => -over,
+        };
         Vector::new(
             if let Some(horizontal) = direction.horizontal() {
                 self.offset_x
                     .translation(bounds.width, content.width, horizontal.alignment)
+                    + past(self.overscroll.x, horizontal.alignment)
             } else {
                 0.0
             },
             if let Some(vertical) = direction.vertical() {
                 self.offset_y
                     .translation(bounds.height, content.height, vertical.alignment)
+                    + past(self.overscroll.y, vertical.alignment)
             } else {
                 0.0
             },
