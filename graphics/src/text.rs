@@ -551,6 +551,18 @@ impl FontSystem {
         Ok(())
     }
 
+    /// Points the generic sans-serif family (`Font::DEFAULT`) at `family`
+    /// and advances the [`version`](Self::version), so every paragraph
+    /// shapes again in the new face. Nothing changes when `family` is
+    /// already the sans-serif family.
+    pub fn set_sans_serif_family(&mut self, family: &str) {
+        if self.raw.db().family_name(&cosmic_text::Family::SansSerif) == family {
+            return;
+        }
+        self.raw.db_mut().set_sans_serif_family(family.to_owned());
+        self.version = Version(self.version.0 + 1);
+    }
+
     /// Returns an iterator over the family names of all font faces
     /// in the font database.
     pub fn families(&self) -> impl Iterator<Item = &str> {
