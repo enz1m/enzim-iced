@@ -57,6 +57,8 @@ pub struct Statistics {
     pub fallback_composites: usize,
     /// Scene blits issued; at most one per frame.
     pub blits: usize,
+    /// Boundaries served from the static-backdrop cache (no copy, no filter).
+    pub cached_boundaries: usize,
     /// Render passes this state began: the scene clear, filters, probes and
     /// the blit. Composites draw in the frame's own pass and add none.
     pub render_passes: usize,
@@ -186,6 +188,28 @@ pub(crate) struct State {
     /// later, never waited for.
     probes: Probes,
     waker: Option<crate::core::shell::Waker>,
+    /// The whole backdrop, filtered once, for regions that declare it static
+    /// ([`Material::backdrop_key`]).
+    cache: Option<BackdropCache>,
+    /// This frame is painted whole: only such a frame may fill the cache.
+    whole_frame: bool,
+}
+
+/// A static backdrop kept across frames: its unfiltered copy and one filtered
+/// copy per sigma (physical pixels) its regions asked for.
+struct BackdropCache {
+    key: u64,
+    scale: f32,
+    source: Target,
+    filtered: Vec<(f32, Target)>,
+}
+
+/// Where a cached region's composite reads: the unfiltered copy, or one of the
+/// filtered copies.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum CacheSlot {
+    Source,
+    Filtered(usize),
 }
 
 /// The backdrop-brightness measurement's resources and results.
@@ -259,6 +283,8 @@ impl State {
             statistics: Statistics::default(),
             probes: Probes::default(),
             waker: None,
+            cache: None,
+            whole_frame: false,
         }
     }
 
@@ -515,6 +541,11 @@ impl State {
     ) -> Option<wgpu::TextureView> {
         self.direct = None;
         self.collect_probes(device);
+        // a static backdrop is kept only while frames use it (a slide): at rest
+        // its textures are released
+        if self.statistics.cached_boundaries == 0 {
+            self.cache = None;
+        }
         self.statistics.regions = 0;
         self.statistics.boundaries = 0;
         self.statistics.source_resolves = 0;
@@ -522,6 +553,7 @@ impl State {
         self.statistics.composites = 0;
         self.statistics.fallback_composites = 0;
         self.statistics.blits = 0;
+        self.statistics.cached_boundaries = 0;
         self.statistics.render_passes = 0;
         self.uniform_cursor = 0;
         self.filter_cursor = 0;
@@ -531,6 +563,7 @@ impl State {
         if self.size != size {
             self.scene = None;
             self.targets.clear();
+            self.cache = None;
             self.size = size;
         }
 
@@ -540,6 +573,7 @@ impl State {
             // come back.
             self.scene = None;
             self.targets.clear();
+            self.cache = None;
             self.account();
 
             return None;
@@ -638,6 +672,13 @@ impl State {
         self.composites.clear();
 
         let logical = Size::new(frame.width / scale, frame.height / scale);
+
+        if matches!(backdrop, Backdrop::Scene)
+            && let Some(key) = static_key(regions)
+            && self.cached_boundary(device, queue, encoder, regions, clip, scale, frame, key)
+        {
+            return;
+        }
 
         let source = if matches!(backdrop, Backdrop::Unavailable) {
             None
@@ -872,13 +913,7 @@ impl State {
             return false;
         };
 
-        while self.targets.len() < FILTERED + MAX_FILTERED {
-            let factor = if self.targets.len() == SOURCE { 1 } else { 2 };
-            let target = self.allocate(device, false, factor);
-            self.targets.push(target);
-        }
-
-        self.account();
+        self.ensure_pool(device);
 
         let Some(scene) = self
             .scene
@@ -1022,6 +1057,26 @@ impl State {
                 self.targets[slot] = self.allocate(device, false, f);
             }
         }
+        let input = self.targets[input].view.clone();
+        let output = self.targets[output].view.clone();
+        self.filter_view(device, queue, encoder, &input, &output, sigma, horizontal, source);
+    }
+
+    /// One axis of the separable Gaussian from `input` into `output` (at the
+    /// blur's downscale), scissored to the copied rectangle.
+    #[allow(clippy::too_many_arguments)]
+    fn filter_view(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        input: &wgpu::TextureView,
+        output: &wgpu::TextureView,
+        sigma: f32,
+        horizontal: bool,
+        source: crate::core::Rectangle<u32>,
+    ) {
+        let f = filter_factor(sigma);
         let Some(pipelines) = self.pipelines.as_ref() else {
             return;
         };
@@ -1066,13 +1121,13 @@ impl State {
             )),
         );
 
-        let bind_group = pipelines.filter_bind_group(device, &self.targets[input].view, uniform);
+        let bind_group = pipelines.filter_bind_group(device, input, uniform);
 
         self.statistics.render_passes += 1;
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("iced_wgpu material filter pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &self.targets[output].view,
+                view: output,
                 depth_slice: None,
                 resolve_target: None,
                 ops: wgpu::Operations {
@@ -1105,6 +1160,35 @@ impl State {
         scissor: crate::core::Rectangle<u32>,
         draw: bool,
     ) {
+        // A fallback composite reads no texture at all, but a bind group still
+        // needs three views: the scene stands in for all three.
+        let views = match filtered {
+            Some((blurred, diffused)) if self.targets.len() > blurred.max(diffused) => Some((
+                self.targets[SOURCE].view.clone(),
+                self.targets[blurred].view.clone(),
+                self.targets[diffused].view.clone(),
+            )),
+            _ => self
+                .scene
+                .as_ref()
+                .or_else(|| self.targets.first())
+                .map(|target| (target.view.clone(), target.view.clone(), target.view.clone())),
+        };
+        self.composite_views(device, queue, uniform, views, filtered.is_some(), scissor, draw);
+    }
+
+    /// Queues one region's composite reading `views` (source, blurred, diffused).
+    #[allow(clippy::too_many_arguments)]
+    fn composite_views(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        uniform: Uniform,
+        views: Option<(wgpu::TextureView, wgpu::TextureView, wgpu::TextureView)>,
+        filtered: bool,
+        scissor: crate::core::Rectangle<u32>,
+        draw: bool,
+    ) {
         let Some(pipelines) = self.pipelines.as_ref() else {
             return;
         };
@@ -1128,33 +1212,216 @@ impl State {
             return;
         }
 
-        // A fallback composite reads no texture at all, but a bind group still
-        // needs three views: the scene stands in for all three.
-        let views = match filtered {
-            Some((blurred, diffused)) if self.targets.len() > blurred.max(diffused) => Some((
-                &self.targets[SOURCE].view,
-                &self.targets[blurred].view,
-                &self.targets[diffused].view,
-            )),
-            _ => self
-                .scene
-                .as_ref()
-                .or_else(|| self.targets.first())
-                .map(|target| (&target.view, &target.view, &target.view)),
-        };
-
         let Some((source, blurred, diffused)) = views else {
             return;
         };
 
-        let bind_group = pipelines.composite_bind_group(device, source, blurred, diffused, buffer);
+        let bind_group = pipelines.composite_bind_group(device, &source, &blurred, &diffused, buffer);
         self.composites.push((bind_group, scissor));
 
-        if filtered.is_some() {
+        if filtered {
             self.statistics.composites += 1;
         } else {
             self.statistics.fallback_composites += 1;
         }
+    }
+
+    /// Whether the frame being drawn is painted whole (set after
+    /// [`State::begin_frame`]); a partial frame never fills the cache.
+    pub fn set_whole_frame(&mut self, whole: bool) {
+        self.whole_frame = whole;
+    }
+
+    /// The pool's source, scratch and filtered slots, allocated once.
+    fn ensure_pool(&mut self, device: &wgpu::Device) {
+        while self.targets.len() < FILTERED + MAX_FILTERED {
+            let factor = if self.targets.len() == SOURCE { 1 } else { 2 };
+            let target = self.allocate(device, false, factor);
+            self.targets.push(target);
+        }
+
+        self.account();
+    }
+
+    /// The cached copy a region's blur (or diffusion) reads, if the cache
+    /// holds it; `None` also when the region has no diffusion.
+    fn cache_slot(&self, region: &Region, scale: f32, diffusion: bool) -> Option<CacheSlot> {
+        let sigma = cache_sigma(region, scale, diffusion)?;
+        if !filters(sigma) {
+            return Some(CacheSlot::Source);
+        }
+        self.cache
+            .as_ref()?
+            .filtered
+            .iter()
+            .position(|(existing, _)| (existing - sigma).abs() < 0.05)
+            .map(CacheSlot::Filtered)
+    }
+
+    /// Whether the static-backdrop cache can serve all of `regions` as it is:
+    /// same key and scale, every sigma filtered. Such a boundary needs no copy
+    /// and no pass of its own: see [`State::cached_composites`].
+    pub fn serves_from_cache(&self, regions: &[Region], scale: f32) -> bool {
+        let Some(key) = static_key(regions) else {
+            return false;
+        };
+        let Some(cache) = self.cache.as_ref() else {
+            return false;
+        };
+        cache.key == key
+            && (cache.scale - scale).abs() < 1e-3
+            && self.pipelines.is_some()
+            && regions.iter().all(|region| {
+                self.cache_slot(region, scale, false).is_some()
+                    && (cache_sigma(region, scale, true).is_none()
+                        || self.cache_slot(region, scale, true).is_some())
+            })
+    }
+
+    /// Queues the composites of a boundary [`State::serves_from_cache`]
+    /// accepted, for [`State::draw_composites`] in the pass already open.
+    pub fn cached_composites(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        regions: &[Region],
+        clip: Rectangle,
+        scale: f32,
+    ) {
+        let frame = Rectangle::new(
+            Point::ORIGIN,
+            Size::new(self.size.width as f32, self.size.height as f32),
+        );
+        if regions.is_empty() || !any_visible(regions, clip, scale, frame) {
+            return;
+        }
+        self.statistics.boundaries += 1;
+        self.statistics.cached_boundaries += 1;
+        self.composites.clear();
+        let logical = Size::new(frame.width / scale, frame.height / scale);
+
+        for region in regions {
+            let Some(scissor) = scissor(region, clip, scale, frame) else {
+                continue;
+            };
+            let Some(blur) = self.cache_slot(region, scale, false) else {
+                continue;
+            };
+            let diffused = self.cache_slot(region, scale, true).unwrap_or(blur);
+            let Some(cache) = self.cache.as_ref() else {
+                return;
+            };
+            let view = |slot: CacheSlot| match slot {
+                CacheSlot::Source => cache.source.view.clone(),
+                CacheSlot::Filtered(i) => cache.filtered[i].1.view.clone(),
+            };
+            let views = Some((cache.source.view.clone(), view(blur), view(diffused)));
+
+            self.statistics.regions += 1;
+            let uniform = Uniform::new(
+                &region.material,
+                region.bounds,
+                logical,
+                Point::ORIGIN,
+                scale,
+                false,
+            );
+            self.composite_views(device, queue, uniform, views, true, scissor, true);
+        }
+    }
+
+    /// A boundary whose regions all declare the same static backdrop, with the
+    /// frame's pass already ended: fill the cache if it holds another key
+    /// (from the scene, and only at the frame's first boundary, while nothing
+    /// but that backdrop can be beneath), filter the sigmas it lacks (from its
+    /// own copy), and queue the composites from it. False when it can't: the
+    /// live path runs.
+    #[allow(clippy::too_many_arguments)]
+    fn cached_boundary(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        regions: &[Region],
+        clip: Rectangle,
+        scale: f32,
+        frame: Rectangle,
+        key: u64,
+    ) -> bool {
+        if self.pipelines.is_none() {
+            return false;
+        }
+        let hit = self
+            .cache
+            .as_ref()
+            .is_some_and(|cache| cache.key == key && (cache.scale - scale).abs() < 1e-3);
+        if !hit {
+            if !self.whole_frame
+                || self.statistics.boundaries != 1
+                || (self.scene.is_none() && self.direct.is_none())
+            {
+                return false;
+            }
+            // the whole frame: wherever the regions move later, their backdrop is in it
+            if !self.resolve(device, encoder, frame) {
+                return false;
+            }
+            let source = self.allocate(device, false, 1);
+            encoder.copy_texture_to_texture(
+                self.targets[SOURCE].texture.as_image_copy(),
+                source.texture.as_image_copy(),
+                source.texture.size(),
+            );
+            self.cache = Some(BackdropCache { key, scale, source, filtered: Vec::new() });
+            self.source = None;
+        }
+        self.ensure_pool(device);
+        for region in regions {
+            for diffusion in [false, true] {
+                let Some(sigma) = cache_sigma(region, scale, diffusion) else {
+                    continue;
+                };
+                if !filters(sigma) || self.cache_slot(region, scale, diffusion).is_some() {
+                    continue;
+                }
+                let target = self.filter_cached(device, queue, encoder, sigma);
+                if let Some(cache) = self.cache.as_mut() {
+                    cache.filtered.push((sigma, target));
+                }
+            }
+        }
+        // (counted again as a cached boundary by cached_composites)
+        self.statistics.boundaries -= 1;
+        self.cached_composites(device, queue, regions, clip, scale);
+        true
+    }
+
+    /// Both filter axes of the cached backdrop at `sigma` into a new target.
+    fn filter_cached(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        sigma: f32,
+    ) -> Target {
+        let f = filter_factor(sigma);
+        let scratch = if f == 4 { FILTERED + MAX_FILTERED } else { SCRATCH };
+        while self.targets.len() <= scratch {
+            let t = self.allocate(device, false, f);
+            self.targets.push(t);
+        }
+        if self.targets[scratch].factor != f {
+            self.targets[scratch] = self.allocate(device, false, f);
+        }
+        let output = self.allocate(device, false, f);
+        let whole = crate::core::Rectangle { x: 0, y: 0, width: self.size.width, height: self.size.height };
+        let input = self.cache.as_ref().map(|cache| cache.source.view.clone());
+        let scratch_view = self.targets[scratch].view.clone();
+        if let Some(input) = input {
+            self.filter_view(device, queue, encoder, &input, &scratch_view, sigma, true, whole);
+            self.filter_view(device, queue, encoder, &scratch_view, &output.view, sigma, false, whole);
+        }
+        output
     }
 
     /// Allocates one full-frame target.
@@ -1171,6 +1438,7 @@ impl State {
             wgpu::TextureUsages::RENDER_ATTACHMENT
                 | wgpu::TextureUsages::TEXTURE_BINDING
                 | wgpu::TextureUsages::COPY_DST
+                | wgpu::TextureUsages::COPY_SRC
         };
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some(if scene {
@@ -1480,6 +1748,30 @@ fn pipeline(
     })
 }
 
+/// The static-backdrop key all of `regions` share, if they all declare the
+/// same non-zero one and none of them measures its backdrop.
+fn static_key(regions: &[Region]) -> Option<u64> {
+    let key = regions.first()?.material.backdrop_key;
+    (key != 0
+        && regions.iter().all(|region| {
+            region.material.backdrop_key == key
+                && region.material.probe == 0
+                && !region.material.measure_only
+        }))
+    .then_some(key)
+}
+
+/// A region's blur (or diffusion) sigma in physical pixels, as
+/// [`State::filtered_slot`] computes it.
+fn cache_sigma(region: &Region, scale: f32, diffusion: bool) -> Option<f32> {
+    let sigma = if diffusion {
+        region.material.diffusion_sigma()?
+    } else {
+        region.material.blur_sigma
+    };
+    Some(sigma.clamp(0.0, MAX_BLUR_SIGMA) * scale)
+}
+
 /// Whether a physical `sigma` is worth two filter passes.
 ///
 /// False below [`MIN_FILTER_REACH`] texels of total reach, where the Gaussian
@@ -1627,6 +1919,7 @@ mod tests {
             protected_inset: 6.0,
             probe: 0,
             measure_only: false,
+            backdrop_key: 0,
         }
     }
 
@@ -1635,6 +1928,52 @@ mod tests {
             bounds: Rectangle::new(Point::new(x, y), Size::new(200.0, 60.0)),
             material: glass(),
         }
+    }
+
+    fn keyed(x: f32, key: u64) -> Region {
+        let mut region = region(x, 0.0);
+        region.material.backdrop_key = key;
+        region
+    }
+
+    #[test]
+    fn a_static_backdrop_needs_one_shared_key_and_no_measurement() {
+        assert_eq!(static_key(&[]), None);
+        assert_eq!(static_key(&[region(0.0, 0.0)]), None, "0 samples live");
+        assert_eq!(static_key(&[keyed(0.0, 7), keyed(300.0, 7)]), Some(7));
+        assert_eq!(static_key(&[keyed(0.0, 7), keyed(300.0, 8)]), None, "two backdrops");
+        assert_eq!(static_key(&[keyed(0.0, 7), region(300.0, 0.0)]), None, "one live region");
+
+        let mut probing = keyed(0.0, 7);
+        probing.material.probe = 3;
+        assert_eq!(static_key(&[probing]), None, "a probe measures the live backdrop");
+
+        let mut measuring = keyed(0.0, 7);
+        measuring.material.measure_only = true;
+        assert_eq!(static_key(&[measuring]), None);
+    }
+
+    #[test]
+    fn a_cached_sigma_is_the_filtered_one() {
+        let plain = region(0.0, 0.0);
+        assert_eq!(cache_sigma(&plain, 3.0, false), Some(36.0));
+        assert_eq!(cache_sigma(&plain, 3.0, true), None, "no diffusion, no second blur");
+
+        let mut wide = region(0.0, 0.0);
+        wide.material.blur_sigma = 80.0;
+        assert_eq!(cache_sigma(&wide, 2.0, false), Some(MAX_BLUR_SIGMA * 2.0), "clamped as filtered_slot does");
+
+        let mut diffused = region(0.0, 0.0);
+        diffused.material.color_diffusion = 0.5;
+        diffused.material.color_reach = 20.0;
+        assert_eq!(cache_sigma(&diffused, 1.0, true), Some(20.0));
+    }
+
+    #[test]
+    fn a_new_state_holds_no_backdrop_cache() {
+        let state = State::new(wgpu::TextureFormat::Bgra8UnormSrgb);
+        assert!(!state.serves_from_cache(&[keyed(0.0, 7)], 1.0));
+        assert_eq!(state.statistics().cached_boundaries, 0);
     }
 
     fn frame() -> Rectangle {

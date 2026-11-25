@@ -92,6 +92,12 @@ pub struct Material {
     /// the region: for adaptive content that must not appear before it knows
     /// its ink.
     pub measure_only: bool,
+    /// Non-zero: the caller vouches that the backdrop beneath this region is
+    /// static under this key (a wallpaper, say) while the key stays the same.
+    /// The backend may then filter the whole backdrop once and composite the
+    /// region from that cache in later frames, wherever the region moves.
+    /// `0` samples the live backdrop every frame.
+    pub backdrop_key: u64,
 }
 
 impl Material {
@@ -402,6 +408,7 @@ mod tests {
             protected_inset: 6.0,
             probe: 0,
             measure_only: false,
+            backdrop_key: 0,
         }
     }
 

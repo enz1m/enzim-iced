@@ -36,6 +36,7 @@ fn glass() -> Material {
         protected_inset: 0.0,
         probe: 0,
         measure_only: false,
+        backdrop_key: 0,
     }
 }
 

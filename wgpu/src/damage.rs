@@ -1779,6 +1779,7 @@ mod frames {
                     protected_inset: 0.0,
                     probe: 0,
                     measure_only: false,
+                    backdrop_key: 0,
                 },
             );
             renderer.end_layer();
@@ -2030,6 +2031,7 @@ mod frames {
             protected_inset: 0.0,
             probe: 0,
             measure_only: false,
+            backdrop_key: 0,
         };
         let viewport = Viewport::with_physical_size(
             SIZE,

@@ -3792,6 +3792,10 @@ impl Renderer {
             }),
             self.direct_target.as_ref(),
         );
+        // a static backdrop is only taken from a frame painted whole (a partial
+        // frame still shows the last frame's content outside its regions)
+        self.material
+            .set_whole_frame(!self.partial_frame && self.clear_scissor.is_none());
         let backdrop_available = scene.is_some() || self.material.is_direct();
         let frame = scene.as_ref().unwrap_or(frame);
 
@@ -4121,11 +4125,29 @@ impl Renderer {
                 .map(|depth| self.alpha.target(depth));
             let target = alpha_target.as_ref().unwrap_or(frame);
 
+            // Mobile: materials over a static backdrop the cache already holds
+            // composite in the pass that is open: no copy, no filter, no pass
+            // break (`Material::backdrop_key`).
+            let cached = !layer.materials.is_empty()
+                && backdrop_available
+                && active_alpha_groups.is_empty()
+                && self.material.serves_from_cache(&layer.materials, scale_factor);
+            if cached {
+                self.material.cached_composites(
+                    &self.engine.device,
+                    &self.engine.queue,
+                    &layer.materials,
+                    layer.bounds,
+                    scale_factor,
+                );
+                self.material.draw_composites(&mut render_pass);
+            }
+
             // enzUI-ICED #2950: resolve this layer's materials before any of
             // its own paint. Inside offscreen alpha groups part of the content
             // beneath is still in their targets, so each open group is
             // composited over the copied scene at its opacity first (#3408).
-            if !layer.materials.is_empty() {
+            if !cached && !layer.materials.is_empty() {
                 let _ = ManuallyDrop::into_inner(render_pass);
 
                 let device = &self.engine.device;

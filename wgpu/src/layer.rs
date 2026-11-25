@@ -1594,6 +1594,7 @@ fn hash_material(state: &mut PaintHasher, material: &crate::core::material::Mate
         protected_inset,
         probe,
         measure_only,
+        backdrop_key,
     } = *material;
     for value in radii.into_iter().chain([
         blur_sigma,
@@ -1617,6 +1618,7 @@ fn hash_material(state: &mut PaintHasher, material: &crate::core::material::Mate
     }
     state.color(tint);
     state.u64(probe);
+    state.u64(backdrop_key);
     state.usize(usize::from(measure_only));
 }
 
@@ -1840,6 +1842,7 @@ mod tests {
             protected_inset: 6.0,
             probe: 0,
             measure_only: false,
+            backdrop_key: 0,
         }
     }
 
