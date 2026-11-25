@@ -204,6 +204,7 @@ where
                 input_relayout: false,
                 lane_feedback_at: None,
                 content_frame_at: None,
+                idle_drawn_at: None,
                 ui_pacer: crate::graphics::presentation::FramePacer::new(),
                 ui_sample: None,
                 redraw_requested_at: None,
@@ -498,6 +499,8 @@ where
     pub surface_error_at: Option<Instant>,
     pub renderer: P::Renderer,
     pub redraw_at: Option<Instant>,
+    /// When this window last drew, for the idle frame cap ([`crate::idle_cap`])
+    pub idle_drawn_at: Option<Instant>,
     /// The last scene this window committed, and the viewport it was committed
     /// at (enzICED #2219).
     ///

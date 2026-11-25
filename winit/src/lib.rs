@@ -89,6 +89,72 @@ use program::Program;
 
 use rustc_hash::FxHashMap;
 use std::borrow::Cow;
+
+/// An opt-in frame cap for windows without recent input (`ICED_IDLE_FPS`, 5–59).
+///
+/// A window that keeps redrawing with no input for [`idle_cap::GRACE`] draws at
+/// most at the capped rate; touch, pointer, wheel, key and IME input restore the
+/// full rate at once. Without the variable no frame is held.
+pub(crate) mod idle_cap {
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use crate::core::time::{Duration, Instant};
+
+    // Input this recent keeps the full rate (a fling's tail, a kinetic scroll).
+    pub(crate) const GRACE: Duration = Duration::from_millis(1200);
+    static START: OnceLock<Instant> = OnceLock::new();
+    static LAST_INPUT_MS: AtomicU64 = AtomicU64::new(0);
+
+    fn since_start(now: Instant) -> u64 {
+        now.saturating_duration_since(*START.get_or_init(Instant::now))
+            .as_millis() as u64
+            + 1
+    }
+
+    /// The minimum time between idle frames, when a cap is set
+    pub fn period() -> Option<Duration> {
+        static PERIOD: OnceLock<Option<Duration>> = OnceLock::new();
+        *PERIOD.get_or_init(|| parse(std::env::var("ICED_IDLE_FPS").ok().as_deref()))
+    }
+
+    pub(crate) fn parse(value: Option<&str>) -> Option<Duration> {
+        let fps: u32 = value?.trim().parse().ok()?;
+        (5..=59)
+            .contains(&fps)
+            .then(|| Duration::from_secs_f64(1.0 / f64::from(fps)))
+    }
+
+    pub fn input(now: Instant) {
+        LAST_INPUT_MS.store(since_start(now), Ordering::Relaxed);
+    }
+
+    pub fn idle(now: Instant) -> bool {
+        let last = LAST_INPUT_MS.load(Ordering::Relaxed);
+        last == 0 || since_start(now).saturating_sub(last) > GRACE.as_millis() as u64
+    }
+
+    /// When a frame asked for at `now` may be drawn: now, or the next allowed instant
+    pub fn hold_until(drawn_at: Option<Instant>, now: Instant) -> Option<Instant> {
+        let period = period()?;
+        let next = drawn_at? + period;
+        (idle(now) && now < next).then_some(next)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn only_sane_rates_cap() {
+            assert_eq!(parse(Some("30")), Some(Duration::from_secs_f64(1.0 / 30.0)));
+            assert_eq!(parse(Some("60")), None);
+            assert_eq!(parse(Some("0")), None);
+            assert_eq!(parse(Some("x")), None);
+            assert_eq!(parse(None), None);
+        }
+    }
+}
 use std::mem::ManuallyDrop;
 use std::slice;
 use std::sync::Arc;
@@ -1379,6 +1445,16 @@ async fn run_instance<P>(
                         if window.occluded {
                             continue;
                         }
+                        // The end-of-batch wake includes `redraw_at`, so a held frame is drawn later.
+                        let now = Instant::now();
+                        if let Some(at) = idle_cap::hold_until(window.idle_drawn_at, now) {
+                            window.redraw_at =
+                                Some(window.redraw_at.map_or(at, |pending| pending.min(at)));
+                            let _ = control_sender
+                                .start_send(Control::ChangeFlow(ControlFlow::WaitUntil(at)));
+                            continue;
+                        }
+                        window.idle_drawn_at = Some(now);
 
                         // A redraw is one turn of the UI thread: every drain it
                         // performs shares one cooperative budget.
@@ -2274,6 +2350,17 @@ async fn run_instance<P>(
                         event: window_event,
                         window_id,
                     } => {
+                        if matches!(
+                            window_event,
+                            winit::event::WindowEvent::Touch(_)
+                                | winit::event::WindowEvent::CursorMoved { .. }
+                                | winit::event::WindowEvent::MouseInput { .. }
+                                | winit::event::WindowEvent::MouseWheel { .. }
+                                | winit::event::WindowEvent::KeyboardInput { .. }
+                                | winit::event::WindowEvent::Ime(_)
+                        ) {
+                            idle_cap::input(Instant::now());
+                        }
                         if !is_daemon
                             && matches!(window_event, winit::event::WindowEvent::Destroyed)
                             && !is_window_opening
