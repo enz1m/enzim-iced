@@ -90,7 +90,7 @@ const MIN_FILTER_REACH: f32 = 1.0;
 
 /// The filter uniform's size in bytes: axis, sigma and radius, then the
 /// inclusive texel bounds of the rectangle the backend copied.
-const FILTER_UNIFORM_SIZE: u64 = 32;
+const FILTER_UNIFORM_SIZE: u64 = 48;
 
 /// Distinct sigmas one boundary may filter at before regions start sharing the
 /// nearest filtered target.
@@ -227,6 +227,15 @@ struct Pipelines {
 struct Target {
     texture: wgpu::Texture,
     view: wgpu::TextureView,
+    /// Frame texels per texel of this target (1, or the filter's downscale)
+    factor: u32,
+}
+
+/// How much smaller the blur runs than the frame for a sigma in physical pixels:
+/// a quarter for wide blurs (a phone's glass at 3×), a half otherwise, so a
+/// small blur keeps its crisp edge.
+fn filter_factor(sigma: f32) -> u32 {
+    if sigma >= 12.0 { 4 } else { 2 }
 }
 
 impl State {
@@ -553,7 +562,7 @@ impl State {
         }
 
         if self.scene.is_none() {
-            self.scene = Some(self.allocate(device, true));
+            self.scene = Some(self.allocate(device, true, 1));
         }
 
         let view = self.scene.as_ref()?.view.clone();
@@ -864,7 +873,8 @@ impl State {
         };
 
         while self.targets.len() < FILTERED + MAX_FILTERED {
-            let target = self.allocate(device, false);
+            let factor = if self.targets.len() == SOURCE { 1 } else { 2 };
+            let target = self.allocate(device, false, factor);
             self.targets.push(target);
         }
 
@@ -995,6 +1005,23 @@ impl State {
         horizontal: bool,
         source: crate::core::Rectangle<u32>,
     ) {
+        // the scratch and the output at this blur's downscale (reallocated only
+        // when a boundary's sigma crosses into the other size)
+        let f = filter_factor(sigma);
+        // each downscale has its own scratch: a boundary filtering a wide blur and
+        // a narrow diffusion would otherwise reallocate one scratch twice a frame
+        let scratch = if f == 4 { FILTERED + MAX_FILTERED } else { SCRATCH };
+        while self.targets.len() <= scratch {
+            let t = self.allocate(device, false, f);
+            self.targets.push(t);
+        }
+        let input = if input == SCRATCH { scratch } else { input };
+        let output = if output == SCRATCH { scratch } else { output };
+        for slot in [scratch, output] {
+            if slot != SOURCE && self.targets[slot].factor != f {
+                self.targets[slot] = self.allocate(device, false, f);
+            }
+        }
         let Some(pipelines) = self.pipelines.as_ref() else {
             return;
         };
@@ -1012,13 +1039,31 @@ impl State {
         let uniform = &self.filter_uniforms[self.filter_cursor];
         self.filter_cursor += 1;
 
-        let radius = (3.0 * sigma).ceil().clamp(0.0, MAX_FILTER_RADIUS);
+        // Both axes run at 1/f resolution: the first reads the full-size source
+        // (f source texels per output texel, a bilinear 2×2 or 4×4 average per
+        // tap), the second the small scratch. Sigma and taps are in output texels.
+        let sigma = sigma / f as f32;
+        let radius = (3.0 * sigma).ceil().clamp(0.0, MAX_FILTER_RADIUS / f as f32);
         let direction = if horizontal { [1.0, 0.0] } else { [0.0, 1.0] };
+        let half = crate::core::Rectangle {
+            x: source.x / f,
+            y: source.y / f,
+            width: (source.x + source.width).div_ceil(f) - source.x / f,
+            height: (source.y + source.height).div_ceil(f) - source.y / f,
+        };
+        let (bounds, source_scale) = if horizontal { (source, f as f32) } else { (half, 1.0) };
 
         queue.write_buffer(
             uniform,
             0,
-            bytemuck::cast_slice(&filter_uniform(direction, sigma, radius, source)),
+            bytemuck::cast_slice(&filter_uniform(
+                direction,
+                sigma,
+                radius,
+                bounds,
+                source_scale,
+                horizontal,
+            )),
         );
 
         let bind_group = pipelines.filter_bind_group(device, &self.targets[input].view, uniform);
@@ -1043,7 +1088,7 @@ impl State {
 
         pass.set_pipeline(&pipelines.filter);
         pass.set_bind_group(0, &bind_group, &[]);
-        pass.set_scissor_rect(source.x, source.y, source.width, source.height);
+        pass.set_scissor_rect(half.x, half.y, half.width, half.height);
         pass.draw(0..3, 0..1);
         drop(pass);
 
@@ -1113,7 +1158,11 @@ impl State {
     }
 
     /// Allocates one full-frame target.
-    fn allocate(&mut self, device: &wgpu::Device, scene: bool) -> Target {
+    ///
+    /// The filter's scratch and filtered slots are `factor` times smaller: the
+    /// blur runs at that resolution and the composite samples it with
+    /// normalized coordinates, upsampling bilinearly.
+    fn allocate(&mut self, device: &wgpu::Device, scene: bool, factor: u32) -> Target {
         let usage = if scene {
             wgpu::TextureUsages::RENDER_ATTACHMENT
                 | wgpu::TextureUsages::TEXTURE_BINDING
@@ -1130,8 +1179,8 @@ impl State {
                 "iced_wgpu material target"
             }),
             size: wgpu::Extent3d {
-                width: self.size.width.max(1),
-                height: self.size.height.max(1),
+                width: self.size.width.div_ceil(factor).max(1),
+                height: self.size.height.div_ceil(factor).max(1),
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
@@ -1145,7 +1194,7 @@ impl State {
 
         self.statistics.target_allocations += 1;
 
-        Target { texture, view }
+        Target { texture, view, factor }
     }
 
     /// Refreshes the retained-resource counts.
@@ -1181,6 +1230,12 @@ impl Pipelines {
                         has_dynamic_offset: false,
                         min_binding_size: std::num::NonZeroU64::new(FILTER_UNIFORM_SIZE),
                     },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
             ],
@@ -1323,6 +1378,10 @@ impl Pipelines {
                     binding: 1,
                     resource: uniform.as_entire_binding(),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
             ],
         })
     }
@@ -1441,7 +1500,9 @@ fn filter_uniform(
     sigma: f32,
     radius: f32,
     source: crate::core::Rectangle<u32>,
-) -> [f32; 8] {
+    source_scale: f32,
+    first: bool,
+) -> [f32; 12] {
     [
         direction[0],
         direction[1],
@@ -1451,6 +1512,10 @@ fn filter_uniform(
         source.y as f32,
         (source.x + source.width.max(1) - 1) as f32,
         (source.y + source.height.max(1) - 1) as f32,
+        source_scale,
+        if first { 1.0 } else { 0.0 },
+        0.0,
+        0.0,
     ]
 }
 
@@ -1756,7 +1821,9 @@ mod tests {
                     y: 0,
                     width: 8,
                     height: 8,
-                }
+                },
+                2.0,
+                true,
             )
             .len()
                 * 4,
@@ -1782,11 +1849,11 @@ mod tests {
             width: 100,
             height: 50,
         };
-        let uniform = filter_uniform([0.0, 1.0], 6.0, 18.0, copied);
+        let uniform = filter_uniform([0.0, 1.0], 6.0, 18.0, copied, 1.0, false);
 
         assert_eq!(&uniform[..4], &[0.0, 1.0, 6.0, 18.0]);
         assert_eq!(
-            &uniform[4..],
+            &uniform[4..8],
             &[30.0, 40.0, 129.0, 89.0],
             "the bounds must be inclusive, or the last copied column and row \
              would be unreachable"
@@ -1803,12 +1870,14 @@ mod tests {
                 width: 1,
                 height: 1,
             },
+            1.0,
+            false,
         );
-        assert_eq!(&dot[4..], &[7.0, 9.0, 7.0, 9.0]);
+        assert_eq!(&dot[4..8], &[7.0, 9.0, 7.0, 9.0]);
 
         // Sigma never reaches the shader as zero: a zero would divide by zero
         // in the weight, and the backend skips the pass entirely long before.
-        assert!(filter_uniform([1.0, 0.0], 0.0, 0.0, copied)[2] > 0.0);
+        assert!(filter_uniform([1.0, 0.0], 0.0, 0.0, copied, 2.0, true)[2] > 0.0);
     }
 
     #[test]
@@ -1860,7 +1929,9 @@ mod tests {
         // rectangle: swapping their clamps pins the whole frame to one texel.
         let filter = include_str!("shader/material_filter.wgsl");
         assert!(filter.contains("return load_frame(vec2<i32>(input.position.xy));"));
-        assert!(filter.contains("var total = perceptual(load(center));"));
+        // (its taps are clamped to the copied rectangle, the blit's are not)
+        assert!(filter.contains("var total = tap(centre);"));
+        assert!(filter.contains("let q = clamp(p, low, high);"));
     }
 
     #[test]

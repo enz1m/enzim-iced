@@ -12,14 +12,22 @@ struct Filter {
     sigma: f32,
     radius: f32,
     // The rectangle the backend copied into this target *this frame*, as
-    // inclusive physical texel bounds (x0, y0, x1, y1). Taps clamp to it, so a
-    // pooled target's previous contents can never enter a filtered result even
-    // in the padding band the composite does not read.
+    // inclusive physical texel bounds (x0, y0, x1, y1) of the input. Taps
+    // clamp to it, so a pooled target's previous contents can never enter a
+    // filtered result even in the padding band the composite does not read.
     bounds: vec4<f32>,
+    // Input texels per output texel: 2 for the first axis (the full-size
+    // source into the half-size scratch), 1 for the second.
+    source_scale: f32,
+    // 1 for the first axis: it reads premultiplied colour and converts each
+    // tap to perceptual space; the second reads that already converted.
+    first: f32,
+    _pad: vec2<f32>,
 };
 
 @group(0) @binding(0) var filter_input: texture_2d<f32>;
 @group(0) @binding(1) var<uniform> filter_uniform: Filter;
+@group(0) @binding(2) var filter_sampler: sampler;
 
 struct Varying {
     @builtin(position) position: vec4<f32>,
@@ -85,25 +93,63 @@ fn stored(sample: vec4<f32>) -> vec4<f32> {
 
 // Separable Gaussian. Weights are evaluated here rather than uploaded so a
 // changed sigma costs nothing but a different uniform.
+// One bilinear fetch at `p` in input texel coordinates (texel centres at .5),
+// clamped to the copied bounds.
+fn fetch(p: vec2<f32>) -> vec4<f32> {
+    let low = filter_uniform.bounds.xy + vec2<f32>(0.5);
+    let high = max(filter_uniform.bounds.zw + vec2<f32>(0.5), low);
+    let q = clamp(p, low, high);
+    return textureSampleLevel(filter_input, filter_sampler, q / vec2<f32>(textureDimensions(filter_input)), 0.0);
+}
+
+fn tap(p: vec2<f32>) -> vec4<f32> {
+    var s = fetch(p);
+    // a quarter-size first axis: four bilinear fetches average the 4×4 block
+    if filter_uniform.source_scale > 2.5 {
+        s = 0.25 * (fetch(p + vec2<f32>(-1.0, -1.0)) + fetch(p + vec2<f32>(1.0, -1.0))
+            + fetch(p + vec2<f32>(-1.0, 1.0)) + fetch(p + vec2<f32>(1.0, 1.0)));
+    }
+    if filter_uniform.first > 0.5 {
+        return perceptual(s);
+    }
+    return s;
+}
+
+// The separable Gaussian at half or quarter resolution (enzUI mobile). The
+// first axis samples the full-size source at the corner of four texels, so a
+// tap is their average (a free 2×2 downsample; four of them for 4×4), and converts once to perceptual
+// space; the second axis reads that, so it converts nothing until the end.
+// Weights come by recurrence instead of an exp per tap. A full-resolution
+// loop would spend ~120 loads and sRGB conversions per pixel per axis on a
+// 30 px sigma, too slow for several glass widgets on a mobile GPU.
 @fragment
 fn fs_filter(input: Varying) -> @location(0) vec4<f32> {
-    let center = vec2<i32>(input.position.xy);
+    let k = filter_uniform.source_scale;
+    let centre = input.position.xy * k;
+    let step = filter_uniform.direction * k;
     let sigma = max(filter_uniform.sigma, 0.0001);
     let radius = i32(filter_uniform.radius);
-    let axis = vec2<i32>(filter_uniform.direction);
 
-    var total = perceptual(load(center));
+    var total = tap(centre);
     var weight_sum = 1.0;
-
+    // w(i) = w(i-1) · g^(2i-1), g = exp(-1 / 2σ²)
+    let g = exp(-0.5 / (sigma * sigma));
+    var weight = 1.0;
+    var ratio = g;
     for (var i = 1; i <= radius; i = i + 1) {
-        let offset = f32(i) / sigma;
-        let weight = exp(-0.5 * offset * offset);
-        total = total
-            + weight * (perceptual(load(center + axis * i)) + perceptual(load(center - axis * i)));
+        weight = weight * ratio;
+        ratio = ratio * g * g;
+        let offset = step * f32(i);
+        total = total + weight * (tap(centre + offset) + tap(centre - offset));
         weight_sum = weight_sum + 2.0 * weight;
     }
 
-    return stored(total / weight_sum);
+    let result = total / weight_sum;
+    if filter_uniform.first > 0.5 {
+        // stays perceptual for the second axis
+        return result;
+    }
+    return stored(result);
 }
 
 // Exact 1:1 return of the offscreen scene; the frame's own prior content stays
