@@ -32,6 +32,23 @@ use crate::core::renderer;
 use crate::core::text;
 use crate::core::time::{Duration, Instant};
 use crate::core::touch;
+
+thread_local! {
+    /// enzUI mobile: set when a touch goes down on a scrollable that can scroll sideways
+    static SIDEWAYS_PRESS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// enzUI mobile: whether the current touch press went down on a scrollable that can scroll
+/// sideways (then a sideways drag is that list's, not a swipe of the page around it). Reset it
+/// with [`reset_sideways_press`] before handing the press on.
+pub fn sideways_press() -> bool {
+    SIDEWAYS_PRESS.get()
+}
+
+/// enzUI mobile: forget [`sideways_press`] (call before a new press is handed on)
+pub fn reset_sideways_press() {
+    SIDEWAYS_PRESS.set(false);
+}
 use crate::core::widget;
 use crate::core::widget::operation::{self, Animation, Operation};
 use crate::core::widget::tree::{self, Tree};
@@ -1030,6 +1047,16 @@ where
 
         let child = layout.children(&tree.children).next().unwrap();
         let content = child.size();
+
+        // enzUI mobile: a press on a list that scrolls sideways is that list's sideways drag,
+        // not a swipe of the page around it (see `sideways_press`)
+        if let Event::Touch(touch::Event::FingerPressed { .. }) = event
+            && !matches!(self.direction, Direction::Vertical(_))
+            && content.width > bounds.width + 1.0
+            && cursor_over_scrollable.is_some()
+        {
+            SIDEWAYS_PRESS.set(true);
+        }
 
         // enzUI mobile: page-sized scrollables with something to scroll rubber-band at their
         // edges (iOS); a small nested one keeps handing its edge to the scrollable around it
