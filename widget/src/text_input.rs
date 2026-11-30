@@ -577,10 +577,23 @@ where
                     let click =
                         mouse::Click::new(cursor_position, mouse::Button::Left, state.last_click);
 
+                    // enzUI mobile: the click a compositor emulates for the tap whose touch press
+                    // just selected everything is the same tap: the selection stays
+                    let same_tap = matches!(event, Event::Mouse(_))
+                        && state
+                            .touch_select_all_at
+                            .take()
+                            .is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(500));
                     match click.kind() {
+                        _ if same_tap => {
+                            state.is_dragging = None;
+                        }
                         click::Kind::Single if self.select_all_on_focus && !was_focused => {
                             state.cursor.select_all(&self.value);
                             state.is_dragging = None;
+                            if matches!(event, Event::Touch(_)) {
+                                state.touch_select_all_at = Some(Instant::now());
+                            }
                         }
                         click::Kind::Single => {
                             let position = if target > 0.0 {
@@ -1876,6 +1889,9 @@ pub struct State<P: text::Paragraph> {
     is_pasting: Option<Paste>,
     preedit: Option<input_method::Preedit>,
     last_click: Option<mouse::Click>,
+    // enzUI mobile: when a touch press last selected everything on focus (the same tap's emulated
+    // mouse click follows it, and would otherwise put the caret down and drop the selection)
+    touch_select_all_at: Option<Instant>,
     cursor: Cursor,
     keyboard_modifiers: keyboard::Modifiers,
     // The text last offered as the primary selection, so an unchanged
@@ -1957,6 +1973,7 @@ impl<P: text::Paragraph + Clone> Clone for State<P> {
             is_pasting: self.is_pasting.clone(),
             preedit: self.preedit.clone(),
             last_click: self.last_click,
+            touch_select_all_at: self.touch_select_all_at,
             cursor: self.cursor,
             keyboard_modifiers: self.keyboard_modifiers,
             primary_offered: self.primary_offered.clone(),
