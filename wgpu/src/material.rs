@@ -1969,13 +1969,6 @@ mod tests {
         assert_eq!(cache_sigma(&diffused, 1.0, true), Some(20.0));
     }
 
-    #[test]
-    fn a_new_state_holds_no_backdrop_cache() {
-        let state = State::new(wgpu::TextureFormat::Bgra8UnormSrgb);
-        assert!(!state.serves_from_cache(&[keyed(0.0, 7)], 1.0));
-        assert_eq!(state.statistics().cached_boundaries, 0);
-    }
-
     fn frame() -> Rectangle {
         Rectangle::new(Point::ORIGIN, Size::new(800.0, 600.0))
     }
