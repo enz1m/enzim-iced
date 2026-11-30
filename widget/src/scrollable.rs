@@ -3100,11 +3100,13 @@ impl State {
             return false;
         };
 
-        // enzUI mobile: frames stopped mid-animation (the window was hidden, the app suspended
-        // in the background): stop where the content was last shown. Resuming on the time
-        // that passed jumped the page to the fling's end on the first frame back, so an app
-        // reopened "scrolled further" than it was left
-        if let Some(last) = self.last_frame {
+        // enzUI mobile: frames stopped mid-fling (the window was hidden, the app suspended in
+        // the background): stop where the content was last shown. Resuming on the time that
+        // passed would jump the page to the fling's end on the first frame back, so an app
+        // reopened "scrolled further" than it was left. Only a touch fling: a wheel's smooth
+        // scroll still reaches its target after a late frame (it would stop short on a busy
+        // desktop otherwise)
+        if let (Some(last), Some(_)) = (self.last_frame, self.spline) {
             if now.saturating_duration_since(last) > Duration::from_millis(500) {
                 self.cancel();
                 return false;
