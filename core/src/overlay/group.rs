@@ -230,7 +230,8 @@ where
         {
             let mut is_over = false;
 
-            for element in children {
+            // The last sibling paints on top and has first refusal on input.
+            for element in children.iter_mut().rev() {
                 if shell.event_status() != event::Status::Ignored {
                     return is_over;
                 }
@@ -323,5 +324,87 @@ where
         }
 
         recurse(&mut self.children, cursor, renderer)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mouse::{Button, Cursor, Interaction};
+    use crate::shell::{Bus, Waker};
+    use crate::{Point, Rectangle};
+
+    struct HitRegion {
+        index: f32,
+        bounds: Rectangle,
+        message: &'static str,
+    }
+
+    impl overlay::Overlay<&'static str, (), ()> for HitRegion {
+        fn draw(&self, _: &mut (), _: &(), _: &renderer::Style, _: Cursor) {}
+
+        fn update(
+            &mut self,
+            event: &Event,
+            cursor: Cursor,
+            renderer: &(),
+            shell: &mut Shell<'_, &'static str>,
+        ) {
+            if matches!(
+                event,
+                Event::Mouse(mouse::Event::ButtonPressed(Button::Left))
+            ) && self.mouse_interaction(cursor, renderer) == Interaction::Pointer
+            {
+                shell.publish(self.message);
+                shell.capture_event();
+            }
+        }
+
+        fn mouse_interaction(&self, cursor: Cursor, _: &()) -> Interaction {
+            if cursor.is_over(self.bounds) {
+                Interaction::Pointer
+            } else {
+                Interaction::None
+            }
+        }
+
+        fn index(&self) -> f32 {
+            self.index
+        }
+    }
+
+    #[test]
+    fn presses_follow_overlay_paint_order() {
+        let popup = HitRegion {
+            index: 2.0,
+            bounds: Rectangle::new(Point::ORIGIN, crate::Size::new(100.0, 100.0)),
+            message: "popup",
+        };
+        let menu = HitRegion {
+            index: 4.0,
+            bounds: Rectangle::new(Point::new(50.0, 50.0), crate::Size::new(100.0, 100.0)),
+            message: "menu",
+        };
+        let mut group = Group::new(vec![
+            overlay::Element::new(Box::new(menu)),
+            overlay::Element::new(Box::new(popup)),
+        ]);
+
+        for (point, expected) in [
+            (Point::new(75.0, 75.0), "menu"),
+            (Point::new(25.0, 25.0), "popup"),
+            (Point::new(125.0, 125.0), "menu"),
+        ] {
+            let mut bus = Bus::new();
+            let mut shell = Shell::new(&crate::window::Headless, Waker::noop(), &mut bus);
+            group.update(
+                &Event::Mouse(mouse::Event::ButtonPressed(Button::Left)),
+                Cursor::Available(point),
+                &(),
+                &mut shell,
+            );
+            assert_eq!(shell.event_status(), event::Status::Captured);
+            assert_eq!(bus.drain_messages().collect::<Vec<_>>(), [expected]);
+        }
     }
 }
