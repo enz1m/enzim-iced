@@ -6,11 +6,11 @@ commit your application's Cargo.lock.
 
 | Dependency | Public source | Revision |
 | --- | --- | --- |
-| wgpu family | https://github.com/enz1m/enzim-wgpu | `c62972c9be1326882c4b4f1939d8a2713e42d210` |
-| cosmic-text | https://github.com/enz1m/enzim-cosmic-text | `ad474131e52c0fde5979f8def2889489b50a0480` |
-| cryoglyph | https://github.com/enz1m/enzim-cryoglyph | `0617a49e7b8a5c5c4cc572a3e98cda70ff1be89f` |
-| winit | https://github.com/enz1m/enzim-winit | `40eeb41f8637ef1620afa377ba006874224b6d65` |
-| AccessKit family | https://github.com/enz1m/enzim-accesskit | `7da7ac7b800fabf0bd2ba62eef23fa9117a684f4` |
+| wgpu family | https://github.com/enz1m/enzim-wgpu | `38c09dc3e4d3e6516cd9fadfbb39527fb79c03fc` |
+| cosmic-text | https://github.com/enz1m/enzim-cosmic-text | `b15d060e5276997640030ba1dab7bca515229c57` |
+| cryoglyph | https://github.com/enz1m/enzim-cryoglyph | `ab7cb68460aaf07c97a1a5737aee152d54d4f678` |
+| winit | https://github.com/enz1m/enzim-winit | `405e1caca89357f6da20eafe7ed8abc686567092` |
+| AccessKit family | https://github.com/enz1m/enzim-accesskit | `853f04b9dd27a6768d1f20069a98a13d4d718dc0` |
 | zbus family | https://github.com/enz1m/enzim-zbus | `e182645b56d15e637bb6c8144f99ebfa7f900716` |
 
 The source dependency on softbuffer 0.4.8 is internal to this checkout, so its
@@ -37,7 +37,7 @@ This is required consumer setup, not something an iced dependency can propagate.
 
 ```toml
 [patch.crates-io]
-winit = { git = "https://github.com/enz1m/enzim-winit.git", rev = "40eeb41f8637ef1620afa377ba006874224b6d65" }
+winit = { git = "https://github.com/enz1m/enzim-winit.git", rev = "405e1caca89357f6da20eafe7ed8abc686567092" }
 zbus = { git = "https://github.com/enz1m/enzim-zbus.git", rev = "e182645b56d15e637bb6c8144f99ebfa7f900716" }
 zbus_macros = { git = "https://github.com/enz1m/enzim-zbus.git", rev = "e182645b56d15e637bb6c8144f99ebfa7f900716" }
 zbus_names = { git = "https://github.com/enz1m/enzim-zbus.git", rev = "e182645b56d15e637bb6c8144f99ebfa7f900716" }

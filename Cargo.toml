@@ -196,8 +196,8 @@ keywords = ["gui", "ui", "graphics", "interface", "widgets"]
 rust-version = "1.93"
 
 [workspace.dependencies]
-accesskit = { version = "0.25", git = "https://github.com/enz1m/enzim-accesskit.git", rev = "7da7ac7b800fabf0bd2ba62eef23fa9117a684f4" }
-accesskit_winit = { git = "https://github.com/enz1m/enzim-accesskit.git", rev = "7da7ac7b800fabf0bd2ba62eef23fa9117a684f4", version = "0.34", default-features = false, features = ["accesskit_unix", "tokio", "rwh_06"] }
+accesskit = { version = "0.25", git = "https://github.com/enz1m/enzim-accesskit.git", rev = "853f04b9dd27a6768d1f20069a98a13d4d718dc0" }
+accesskit_winit = { git = "https://github.com/enz1m/enzim-accesskit.git", rev = "853f04b9dd27a6768d1f20069a98a13d4d718dc0", version = "0.34", default-features = false, features = ["accesskit_unix", "tokio", "rwh_06"] }
 iced = { version = "0.15.0-dev", path = "." }
 iced_beacon = { version = "0.15.0-dev", path = "beacon" }
 iced_core = { version = "0.15.0-dev", path = "core" }
@@ -223,8 +223,8 @@ bitflags = "2.0"
 bytemuck = { version = "1.0", features = ["derive"] }
 bytes = "1.6"
 cargo-hot = { version = "0.1", package = "cargo-hot-protocol" }
-cosmic-text = { git = "https://github.com/enz1m/enzim-cosmic-text.git", rev = "eeaa0eb774c4757a9e001cc748fcb79044fa8722", version = "0.19" }
-cryoglyph = { git = "https://github.com/enz1m/enzim-cryoglyph.git", rev = "73041979b79165552efe25a50462f5e488623bfc" }
+cosmic-text = { git = "https://github.com/enz1m/enzim-cosmic-text.git", rev = "b15d060e5276997640030ba1dab7bca515229c57", version = "0.19" }
+cryoglyph = { git = "https://github.com/enz1m/enzim-cryoglyph.git", rev = "ab7cb68460aaf07c97a1a5737aee152d54d4f678" }
 futures = { version = "0.3", default-features = false, features = ["std", "async-await"] }
 glam = "0.33.2"
 guillotiere = "0.6"
@@ -270,7 +270,7 @@ wasm-bindgen-futures = "0.4"
 wasmtimer = "0.4.2"
 web-sys = "0.3.104"
 web-time = "1.1"
-wgpu = { git = "https://github.com/enz1m/enzim-wgpu.git", rev = "369c5fb5bf66d670efba7f9237d424b1ec4197b4", version = "30", default-features = false, features = ["std", "wgsl"] }
+wgpu = { git = "https://github.com/enz1m/enzim-wgpu.git", rev = "38c09dc3e4d3e6516cd9fadfbb39527fb79c03fc", version = "30", default-features = false, features = ["std", "wgsl"] }
 winit = { git = "https://github.com/enz1m/enzim-winit.git", rev = "405e1caca89357f6da20eafe7ed8abc686567092", default-features = false, features = ["rwh_06"] }
 
 [workspace.lints.rust]
