@@ -45,6 +45,9 @@ use std::cell::Cell;
 
 pub use operation::scrollable::{AbsoluteOffset, RelativeOffset};
 
+/// A touch that travels further than this (logical pixels) is a scroll, not a tap.
+const TOUCH_TAP_SLOP: f32 = 8.0;
+
 /// A widget that can vertically display an infinite amount of content with a
 /// scrollbar.
 ///
@@ -1047,35 +1050,86 @@ where
                 let viewport =
                     bounds.intersection(viewport).unwrap_or_default() + state.last_translation;
 
+                if let Event::Touch(touch::Event::FingerPressed { position, .. }) = event {
+                    state.touch_scroll_travel = 0.0;
+                    state.touch_cancelled = false;
+                    state.touch_origin = Some(*position);
+                    state.touch_past_slop = false;
+                }
+                // Past the tap slop the touch belongs to the scroll: the content receives one
+                // FingerLost and nothing more of it.
+                let scrolling = state.touch_scroll_travel > TOUCH_TAP_SLOP || state.touch_past_slop;
+                let swallow = (matches!(
+                    event,
+                    Event::Touch(
+                        touch::Event::FingerMoved { .. }
+                            | touch::Event::FingerLifted { .. }
+                            | touch::Event::FingerLost { .. }
+                    )
+                ) && scrolling
+                    && state.touch_cancelled);
+                let touch_position = match event {
+                    Event::Touch(touch::Event::FingerMoved { position, .. }) => Some(*position),
+                    _ => None,
+                };
                 let translated_touch;
-                let event = if let Event::Touch(touch) = event {
-                    let translation = state.last_translation;
-                    translated_touch = Event::Touch(match *touch {
-                        touch::Event::FingerPressed { id, position } => {
-                            touch::Event::FingerPressed {
-                                id,
-                                position: position + translation,
+                let event = match event {
+                    Event::Touch(touch_event) => {
+                        let t = state.last_translation;
+                        translated_touch = Event::Touch(match *touch_event {
+                            // Translated, a press outside the viewport would land on content
+                            // scrolled out of view; the content still sees a press so focus moves.
+                            touch::Event::FingerPressed { id, position }
+                                if !bounds.contains(position) =>
+                            {
+                                touch::Event::FingerPressed {
+                                    id,
+                                    position: Point::new(-1.0e6, -1.0e6),
+                                }
                             }
-                        }
-                        touch::Event::FingerMoved { id, position } => touch::Event::FingerMoved {
-                            id,
-                            position: position + translation,
-                        },
-                        touch::Event::FingerLifted { id, position } => touch::Event::FingerLifted {
-                            id,
-                            position: position + translation,
-                        },
-                        touch::Event::FingerLost { id, position } => touch::Event::FingerLost {
-                            id,
-                            position: position + translation,
-                        },
-                    });
-                    &translated_touch
-                } else {
-                    event
+                            touch::Event::FingerPressed { id, position } => {
+                                touch::Event::FingerPressed {
+                                    id,
+                                    position: position + t,
+                                }
+                            }
+                            touch::Event::FingerMoved { id, position } if scrolling => {
+                                state.touch_cancelled = true;
+                                touch::Event::FingerLost {
+                                    id,
+                                    position: position + t,
+                                }
+                            }
+                            touch::Event::FingerMoved { id, position } => {
+                                touch::Event::FingerMoved {
+                                    id,
+                                    position: position + t,
+                                }
+                            }
+                            touch::Event::FingerLifted { id, position } if scrolling => {
+                                touch::Event::FingerLost {
+                                    id,
+                                    position: position + t,
+                                }
+                            }
+                            touch::Event::FingerLifted { id, position } => {
+                                touch::Event::FingerLifted {
+                                    id,
+                                    position: position + t,
+                                }
+                            }
+                            touch::Event::FingerLost { id, position } => touch::Event::FingerLost {
+                                id,
+                                position: position + t,
+                            },
+                        });
+                        &translated_touch
+                    }
+                    other => other,
                 };
 
-                if state.full_content_dispatch {
+                if swallow {
+                } else if state.full_content_dispatch {
                     self.content.as_widget_mut().update(
                         &mut tree.children[0],
                         event,
@@ -1098,6 +1152,24 @@ where
                     );
                 }
                 tree.children[0].refresh_frame_interest(self.content.as_widget());
+
+                // Travel along the scroll axis counts even when the content cannot move,
+                // unless the content captured the move (a slider being dragged).
+                if let Event::Touch(touch::Event::FingerMoved { .. }) = event
+                    && let Some(origin) = state.touch_origin
+                    && let Some(at) = touch_position
+                    && !shell.is_event_captured()
+                {
+                    let (dx, dy) = ((at.x - origin.x).abs(), (at.y - origin.y).abs());
+                    let along = match self.direction {
+                        Direction::Vertical(_) => dy,
+                        Direction::Horizontal(_) => dx,
+                        Direction::Both { .. } => dx.hypot(dy),
+                    };
+                    if along > TOUCH_TAP_SLOP {
+                        state.touch_past_slop = true;
+                    }
+                }
 
                 if !had_input_method
                     && let InputMethod::Enabled { cursor, .. } = shell.input_method_mut()
@@ -1749,6 +1821,14 @@ struct State {
     hover_hold: Option<(Instant, Point)>,
     /// Velocity of the finger scrolling this scrollable.
     touch: Option<TouchTracker>,
+    /// Distance the current touch gesture scrolled the content.
+    touch_scroll_travel: f32,
+    /// The content received FingerLost for the current touch.
+    touch_cancelled: bool,
+    /// Where the current touch landed, and whether it has since travelled past
+    /// the tap slop along the scroll axis.
+    touch_origin: Option<Point>,
+    touch_past_slop: bool,
     /// Whether the animation continues with smooth scrolling off.
     fling: bool,
 }
@@ -1974,6 +2054,10 @@ impl Default for State {
             full_content_dispatch: true,
             hover_hold: None,
             touch: None,
+            touch_scroll_travel: 0.0,
+            touch_cancelled: false,
+            touch_origin: None,
+            touch_past_slop: false,
             fling: false,
         }
     }
@@ -3428,6 +3512,15 @@ impl State {
 
         let mut translation = self.last_translation;
 
+        // Touch hit-testing follows the current offset: an elided frame route can skip
+        // the RedrawRequested that would otherwise refresh `last_translation`.
+        if matches!(event, Event::Touch(_))
+            && !matches!(self.interaction, Interaction::TouchScrolling(_))
+        {
+            translation = self.translation(direction, bounds, content);
+            self.last_translation = translation;
+        }
+
         if let Event::Window(window::Event::RedrawRequested(now)) = event {
             // Step the smooth scrolling animation, if any; `last_frame`
             // guards against stepping twice for the same instant
@@ -3853,6 +3946,7 @@ impl State {
             {
                 match event {
                     touch::Event::FingerPressed { .. } => {
+                        self.touch_scroll_travel = 0.0;
                         let Some(position) = cursor_over_scrollable else {
                             return update;
                         };
@@ -3908,6 +4002,7 @@ impl State {
                         // the gesture to its ancestor.
                         if self.destination(bounds, content) != before {
                             update.capture = true;
+                            self.touch_scroll_travel += moved.x.abs() + moved.y.abs();
                         }
                     }
                     _ => {

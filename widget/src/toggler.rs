@@ -230,17 +230,26 @@ where
     }
 }
 
+struct State<P: text::Paragraph> {
+    label: widget::text::State<P>,
+    /// The finger that pressed the toggler and has not lifted yet.
+    touch: Option<touch::Finger>,
+}
+
 impl<Message, Theme, Renderer> Widget<Message, Theme, Renderer> for Toggler<'_, Message, Theme>
 where
     Theme: Catalog,
     Renderer: text::Renderer,
 {
     fn tag(&self) -> tree::Tag {
-        tree::Tag::of::<widget::text::State<Renderer::Paragraph>>()
+        tree::Tag::of::<State<Renderer::Paragraph>>()
     }
 
     fn state(&self) -> tree::State {
-        tree::State::new(widget::text::State::<Renderer::Paragraph>::default())
+        tree::State::new(State::<Renderer::Paragraph> {
+            label: widget::text::State::default(),
+            touch: None,
+        })
     }
 
     fn size(&self) -> Size<Length> {
@@ -270,12 +279,10 @@ where
         let track = Size::new(2.0 * size, size);
 
         let label = if let Some(label) = self.label.as_deref() {
-            let state = tree
-                .state
-                .downcast_mut::<widget::text::State<Renderer::Paragraph>>();
+            let state = tree.state.downcast_mut::<State<Renderer::Paragraph>>();
 
             widget::text::layout(
-                state,
+                &mut state.label,
                 renderer,
                 &limits.shrink(Size::new(track.width + self.spacing, 0.0)),
                 label,
@@ -307,7 +314,7 @@ where
 
     fn update(
         &mut self,
-        _tree: &mut Tree,
+        tree: &mut Tree,
         event: &Event,
         layout: Layout,
         cursor: mouse::Cursor,
@@ -320,14 +327,38 @@ where
         };
 
         match event {
-            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
-            | Event::Touch(touch::Event::FingerPressed { .. }) => {
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 let mouse_over = cursor.is_over(layout.bounds());
 
                 if mouse_over {
                     shell.publish(on_toggle(!self.is_toggled));
                     shell.capture_event();
                 }
+            }
+            // A touch acts on lift, so a scroll that starts here (lost, never lifted) leaves it.
+            Event::Touch(touch::Event::FingerPressed { id, position }) => {
+                if layout.bounds().contains(*position) {
+                    tree.state
+                        .downcast_mut::<State<Renderer::Paragraph>>()
+                        .touch = Some(*id);
+                    shell.capture_event();
+                }
+            }
+            Event::Touch(touch::Event::FingerLifted { id, position }) => {
+                let state = tree.state.downcast_mut::<State<Renderer::Paragraph>>();
+                if state.touch.take_if(|finger| finger == id).is_some()
+                    && layout.bounds().contains(*position)
+                {
+                    shell.publish(on_toggle(!self.is_toggled));
+                    shell.capture_event();
+                }
+            }
+            Event::Touch(touch::Event::FingerLost { id, .. }) => {
+                let _ = tree
+                    .state
+                    .downcast_mut::<State<Renderer::Paragraph>>()
+                    .touch
+                    .take_if(|finger| finger == id);
             }
             _ => {}
         }
@@ -398,15 +429,13 @@ where
         if self.label.is_some() {
             let (label_layout, _) = children.next().unwrap();
 
-            let state = tree
-                .state
-                .downcast_ref::<widget::text::State<Renderer::Paragraph>>();
+            let state = tree.state.downcast_ref::<State<Renderer::Paragraph>>();
 
             crate::text::draw(
                 renderer,
                 defaults,
                 label_layout.bounds(),
-                state.raw(),
+                state.label.raw(),
                 crate::text::Style {
                     color: style.text_color,
                 },
