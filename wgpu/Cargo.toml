@@ -19,6 +19,9 @@ workspace = true
 [dev-dependencies]
 pollster = "0.4"
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+wayland-client = { version = "0.31", features = ["system", "dlopen"] }
+
 # enzICED #306: the image per-corner radius test needs `core::image::Renderer`,
 # which is behind the `image` feature. Gate it rather than let a default-feature
 # `cargo test` fail to compile.

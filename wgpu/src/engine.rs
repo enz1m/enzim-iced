@@ -111,10 +111,10 @@ impl Engine {
         &self,
         surface: &wgpu::Surface<'_>,
         configuration: &wgpu::SurfaceConfiguration,
-    ) {
+    ) -> bool {
         // wgpu requires the shared queue to stay idle while it recreates a swapchain.
         let _submissions = self.submission_gate.lock();
-        let _ = configure_surface(&self.device, surface, configuration, || self.device_lost());
+        configure_surface(&self.device, surface, configuration, || self.device_lost())
     }
 
     /// Holds back queue submissions from other threads while text renders
@@ -167,8 +167,7 @@ const CONFIGURE_ATTEMPTS: usize = 3;
 /// Configures `surface`, retrying when wgpu reports that the queue did not
 /// drain, which happens when a submission from outside the gate races the
 /// configuration. A configuration that still fails is logged instead of
-/// tearing the application down; the next frame acquires an outdated surface
-/// and configures it again.
+/// tearing the application down.
 pub(crate) fn configure_surface(
     device: &wgpu::Device,
     surface: &wgpu::Surface<'_>,

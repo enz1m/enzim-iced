@@ -23,6 +23,40 @@ pub struct Compositor {
     present_stages: Option<graphics::lane::PresentStages>,
 }
 
+/// A surface configured by the iced window compositor.
+pub struct WindowSurface {
+    raw: wgpu::Surface<'static>,
+    configured: bool,
+}
+
+impl WindowSurface {
+    fn present(
+        &mut self,
+        renderer: &mut Renderer,
+        viewport: &Viewport,
+        background: Color,
+        stages: Option<&mut Option<graphics::lane::PresentStages>>,
+        on_pre_present: impl FnOnce(),
+    ) -> Result<(), compositor::SurfaceError> {
+        if !self.configured {
+            renderer.discard_frame_damage();
+            return Err(if renderer.confirm_device_lost() {
+                compositor::SurfaceError::Lost
+            } else {
+                compositor::SurfaceError::Other
+            });
+        }
+        present_timed(
+            renderer,
+            &mut self.raw,
+            viewport,
+            background,
+            stages,
+            on_pre_present,
+        )
+    }
+}
+
 /// A compositor error.
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum Error {
@@ -366,23 +400,24 @@ impl std::fmt::Debug for LaneBackend {
 }
 
 impl graphics::lane::Backend for LaneBackend {
-    type Surface = wgpu::Surface<'static>;
+    type Surface = WindowSurface;
 
     fn configure(&mut self, surface: &mut Self::Surface, width: u32, height: u32) {
         if width == 0 || height == 0 || self.renderer.device_lost() {
             return;
         }
 
-        request_preserved_contents(surface, self.wayland);
-        self.renderer.engine.configure_surface(
-            surface,
+        let raw = &surface.raw;
+        request_preserved_contents(raw, self.wayland);
+        surface.configured = self.renderer.engine.configure_surface(
+            raw,
             &wgpu::SurfaceConfiguration {
-                usage: surface_usage(surface, &self.adapter),
+                usage: surface_usage(raw, &self.adapter),
                 format: self.format,
                 present_mode: surface_present_mode(
                     self.present_mode,
                     self.wayland,
-                    surface,
+                    raw,
                     &self.adapter,
                 ),
                 width,
@@ -471,9 +506,8 @@ impl graphics::lane::Backend for LaneBackend {
         }
         self.stages = None;
 
-        let presented = present_timed(
+        let presented = surface.present(
             &mut self.renderer,
-            surface,
             viewport,
             background,
             self.measure.then_some(&mut self.stages),
@@ -799,7 +833,7 @@ fn check_frame_damage(
 
 impl graphics::Compositor for Compositor {
     type Renderer = Renderer;
-    type Surface = wgpu::Surface<'static>;
+    type Surface = WindowSurface;
 
     async fn new(
         settings: backend::Settings,
@@ -879,10 +913,13 @@ impl graphics::Compositor for Compositor {
         width: u32,
         height: u32,
     ) -> Self::Surface {
-        let mut surface = self
-            .instance
-            .create_surface(wgpu::SurfaceTarget::Window(Box::new(window)))
-            .expect("Create surface");
+        let mut surface = WindowSurface {
+            raw: self
+                .instance
+                .create_surface(wgpu::SurfaceTarget::Window(Box::new(window)))
+                .expect("Create surface"),
+            configured: false,
+        };
 
         if width > 0 && height > 0 {
             self.configure_surface(&mut surface, width, height);
@@ -896,16 +933,17 @@ impl graphics::Compositor for Compositor {
             return;
         }
 
-        request_preserved_contents(surface, self.wayland);
-        self.engine.configure_surface(
-            surface,
+        let raw = &surface.raw;
+        request_preserved_contents(raw, self.wayland);
+        surface.configured = self.engine.configure_surface(
+            raw,
             &wgpu::SurfaceConfiguration {
-                usage: surface_usage(surface, &self.adapter),
+                usage: surface_usage(raw, &self.adapter),
                 format: self.format,
                 present_mode: surface_present_mode(
                     self.settings.present_mode,
                     self.wayland,
-                    surface,
+                    raw,
                     &self.adapter,
                 ),
                 width,
@@ -950,9 +988,8 @@ impl graphics::Compositor for Compositor {
         on_pre_present: impl FnOnce(),
     ) -> Result<(), compositor::SurfaceError> {
         self.present_stages = None;
-        present_timed(
+        surface.present(
             renderer,
-            surface,
             viewport,
             background_color,
             self.measure_stages.then_some(&mut self.present_stages),
@@ -1743,3 +1780,6 @@ mod backend_order_tests {
         assert_eq!(present_mode_for(AutoNoVsync, true, || true), AutoNoVsync);
     }
 }
+
+#[cfg(all(test, target_os = "linux", feature = "vulkan"))]
+mod configure_tests;
