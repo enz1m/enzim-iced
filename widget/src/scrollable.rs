@@ -1044,6 +1044,9 @@ where
         }
 
         if !interact.stop {
+            // The content captured this touch move, but the scroll takes it over.
+            let mut stolen = false;
+
             if let Some(Content { cursor }) = interact.content {
                 let had_input_method = shell.input_method().is_enabled();
 
@@ -1055,6 +1058,7 @@ where
                     state.touch_cancelled = false;
                     state.touch_origin = Some(*position);
                     state.touch_past_slop = false;
+                    state.touch_content_owns = false;
                 }
                 // Past the tap slop the touch belongs to the scroll: the content receives one
                 // FingerLost and nothing more of it.
@@ -1153,12 +1157,17 @@ where
                 }
                 tree.children[0].refresh_frame_interest(self.content.as_widget());
 
-                // Travel along the scroll axis counts even when the content cannot move,
-                // unless the content captured the move (a slider being dragged).
+                // Travel along the scroll axis counts even when the content cannot move.
+                // Content that captured the move (a drag source, a pressed row) gives it
+                // up once it heads along an axis this scrollable can scroll; a touch that
+                // first heads across that axis stays with the content (a slider being
+                // dragged), and so does a move a nested scrollable consumed.
                 if let Event::Touch(touch::Event::FingerMoved { .. }) = event
                     && let Some(origin) = state.touch_origin
                     && let Some(at) = touch_position
-                    && !shell.is_event_captured()
+                    && !state.touch_past_slop
+                    && !state.touch_content_owns
+                    && !shell.is_touch_kept()
                 {
                     let (dx, dy) = ((at.x - origin.x).abs(), (at.y - origin.y).abs());
                     let along = match self.direction {
@@ -1166,8 +1175,25 @@ where
                         Direction::Horizontal(_) => dx,
                         Direction::Both { .. } => dx.hypot(dy),
                     };
-                    if along > TOUCH_TAP_SLOP {
-                        state.touch_past_slop = true;
+                    if !shell.is_event_captured() {
+                        if along > TOUCH_TAP_SLOP {
+                            state.touch_past_slop = true;
+                        }
+                    } else if dx.max(dy) > TOUCH_TAP_SLOP {
+                        let (heads_along, scrolls) = match self.direction {
+                            Direction::Vertical(_) => (dy >= dx, content.height > bounds.height),
+                            Direction::Horizontal(_) => (dx > dy, content.width > bounds.width),
+                            Direction::Both { .. } => (
+                                true,
+                                content.height > bounds.height || content.width > bounds.width,
+                            ),
+                        };
+                        if heads_along && scrolls {
+                            state.touch_past_slop = true;
+                            stolen = true;
+                        } else {
+                            state.touch_content_owns = true;
+                        }
                     }
                 }
 
@@ -1188,7 +1214,7 @@ where
                 direction,
                 smooth_scroll,
                 self.auto_scroll,
-                shell.is_event_captured(),
+                shell.is_event_captured() && !stolen,
             );
 
             if let Some(scroll) = update.scroll
@@ -1199,6 +1225,10 @@ where
 
             if update.capture {
                 shell.capture_event();
+            }
+
+            if update.keep_touch {
+                shell.keep_touch();
             }
 
             if update.invalidate_layout {
@@ -1753,6 +1783,10 @@ struct Update {
     /// Whether the event must be captured
     capture: bool,
 
+    /// Whether a touch move scrolled this scrollable, so that the
+    /// scrollables around it leave the move to it
+    keep_touch: bool,
+
     /// Whether the layout must be invalidated
     invalidate_layout: bool,
 
@@ -1829,6 +1863,8 @@ struct State {
     /// the tap slop along the scroll axis.
     touch_origin: Option<Point>,
     touch_past_slop: bool,
+    /// The content captured the current touch and keeps it.
+    touch_content_owns: bool,
     /// Whether the animation continues with smooth scrolling off.
     fling: bool,
 }
@@ -2058,6 +2094,7 @@ impl Default for State {
             touch_cancelled: false,
             touch_origin: None,
             touch_past_slop: false,
+            touch_content_owns: false,
             fling: false,
         }
     }
@@ -4002,6 +4039,7 @@ impl State {
                         // the gesture to its ancestor.
                         if self.destination(bounds, content) != before {
                             update.capture = true;
+                            update.keep_touch = true;
                             self.touch_scroll_travel += moved.x.abs() + moved.y.abs();
                         }
                     }

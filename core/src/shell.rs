@@ -54,6 +54,9 @@ pub struct Shell<'a, Message> {
     /// How many widgets asked for a frame because only their custom
     /// primitive's content changed (enzICED, enzUI-ICED #3442).
     content_requests: usize,
+    /// A widget keeps the current touch move for itself; see
+    /// [`keep_touch`](Self::keep_touch).
+    touch_kept: bool,
 }
 
 /// The most severe invalidation requested by a [`Shell`] while
@@ -93,6 +96,7 @@ impl<'a, Message> Shell<'a, Message> {
             layout_owner: None,
             redraw_requesters: 0,
             content_requests: 0,
+            touch_kept: false,
             invalidation: Invalidation::None,
             input_method: InputMethod::Disabled,
             input_method_surrounding: None,
@@ -229,6 +233,23 @@ impl<'a, Message> Shell<'a, Message> {
     #[must_use]
     pub fn is_event_captured(&self) -> bool {
         self.event_status == event::Status::Captured
+    }
+
+    /// Keeps the current touch move from the scrollables around this widget.
+    ///
+    /// A scrollable takes over a touch that travels past the tap slop along
+    /// its axis, even from content that captured it, and the content
+    /// receives `FingerLost`. A widget that moves something under the finger
+    /// along that axis (a nested scrollable that scrolled) calls this for
+    /// each move it consumes.
+    pub fn keep_touch(&mut self) {
+        self.touch_kept = true;
+    }
+
+    /// Returns whether a widget kept the current touch move.
+    #[must_use]
+    pub fn is_touch_kept(&self) -> bool {
+        self.touch_kept
     }
 
     /// Requests a new frame to be drawn as soon as possible.
@@ -643,6 +664,7 @@ impl<'a, Message> Shell<'a, Message> {
         self.content_requests = self.content_requests.saturating_add(other.content_requests);
 
         self.repaint |= other.repaint;
+        self.touch_kept |= other.touch_kept;
         self.track_frames = self.track_frames.saturating_add(other.track_frames);
         self.requires_layout_ownership |= other.requires_layout_ownership;
 
