@@ -296,7 +296,8 @@ impl Storage {
         }
     }
 
-    pub fn trim(&mut self) {
+    pub fn trim(&mut self) -> bool {
+        let mut atlas_shrank = false;
         self.uploads
             .retain(|_id, upload| upload.text.strong_count() > 0);
 
@@ -315,6 +316,7 @@ impl Storage {
                 let before_shrinks = group.atlas.statistics().shrinks;
                 group.atlas.trim();
                 let shrank = group.atlas.statistics().shrinks != before_shrinks;
+                atlas_shrank |= shrank;
                 group.should_trim = false;
 
                 // Trimming can evict glyphs used by shared uploads or move live
@@ -331,6 +333,7 @@ impl Storage {
 
             true
         });
+        atlas_shrank
     }
 }
 
@@ -581,12 +584,18 @@ impl State {
         layer_count
     }
 
-    pub fn trim(&mut self) {
+    #[cfg(test)]
+    pub(crate) fn cached_atlas_statistics(&self, cache: &Cache) -> TextAtlasStatistics {
+        self.storage.groups[&cache.group].atlas.statistics()
+    }
+
+    pub fn trim(&mut self) -> bool {
         self.cache.trim();
-        self.storage.trim();
+        let atlas_shrank = self.storage.trim();
         font_system().write().expect("Write font system").trim();
 
         self.prepare_layer = 0;
+        atlas_shrank
     }
 }
 

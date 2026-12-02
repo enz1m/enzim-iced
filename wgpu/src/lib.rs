@@ -483,7 +483,7 @@ struct Prepared {
     layers_generation: u64,
     physical_size: Size<u32>,
     scale_factor: u32,
-    text_epoch: u64,
+    text_epoch: Option<u64>,
 }
 
 /// A [`wgpu`] graphics renderer for [`iced`].
@@ -2533,7 +2533,7 @@ impl Renderer {
             layers_generation: self.layers_generation,
             physical_size: viewport.physical_size(),
             scale_factor: viewport.scale_factor().to_bits(),
-            text_epoch: 0,
+            text_epoch: None,
         };
         let reuse = std::mem::take(&mut self.reuse_next)
             && self.prepared.as_ref().is_some_and(|prepared| {
@@ -2541,7 +2541,7 @@ impl Renderer {
                     text_epoch: prepared.text_epoch,
                     ..target_prepared
                 } == *prepared
-                    && prepared.text_epoch == self.text_epoch()
+                    && prepared.text_epoch == Some(self.text_epoch())
             });
 
         if reuse {
@@ -2555,18 +2555,19 @@ impl Renderer {
         }
 
         self.prepare(&mut encoder, viewport, clear_color);
-        self.prepared = Some(Prepared {
-            text_epoch: self.text_epoch(),
-            ..target_prepared
-        });
+        let text_epoch = self.text_epoch();
         self.render_regions(&mut encoder, target, clear_color, viewport);
 
         self.quad.trim();
         self.triangle.trim();
-        {
+        let cached_atlas_shrank = {
             let _submissions = self.engine.pause_submissions();
-            self.text.trim();
-        }
+            self.text.trim()
+        };
+        self.prepared = Some(Prepared {
+            text_epoch: (!cached_atlas_shrank).then_some(text_epoch),
+            ..target_prepared
+        });
         #[cfg(any(feature = "svg", feature = "image"))]
         self.image.trim();
 

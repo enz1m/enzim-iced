@@ -223,3 +223,67 @@ fn a_reused_frame_is_prepared_again_after_the_shared_atlas_shrinks() {
     shrink_under(1.0, Present::Reused);
     shrink_under(2.0, Present::Reused);
 }
+
+#[test]
+fn a_reused_frame_keeps_cached_text_after_its_atlas_shrinks() {
+    use crate::core::Transformation;
+    use crate::graphics::cache;
+    use crate::text::{Cache, Item, Text};
+
+    let engine = engine();
+    let size = Size::new(1024.0, 1024.0);
+    let bounds = Rectangle::with_size(size);
+    let viewport = viewport(size, 1.0);
+    let texture = target(&engine, viewport.physical_size());
+    let mut renderer = Renderer::new(engine.clone(), renderer::Settings::default());
+    let section = |content: String, size: f32| Text::Cached {
+        content,
+        bounds,
+        color: Color::WHITE,
+        size: Pixels(size),
+        line_height: Pixels(size * 1.25),
+        font: Font::DEFAULT,
+        align_x: text::Alignment::Left,
+        align_y: crate::core::alignment::Vertical::Top,
+        shaping: text::Shaping::Advanced,
+        wrapping: Wrapping::Glyph,
+        ellipsis: text::Ellipsis::default(),
+        clip_bounds: bounds,
+    };
+    let cjk: String = (0x4E00u32..0x4F40).filter_map(char::from_u32).collect();
+    let mut cache = Cache::new(
+        cache::Group::unique(),
+        vec![section(cjk.clone(), 64.0), section(cjk, 80.0)],
+    )
+    .unwrap();
+    let record = |renderer: &mut Renderer, cache: &Cache| {
+        renderer.reset(bounds);
+        renderer.layers.current_mut().0.text.push(Item::Cached {
+            transformation: Transformation::IDENTITY,
+            cache: cache.clone(),
+        });
+    };
+    record(&mut renderer, &cache);
+    present(&mut renderer, Present::Reused, &texture, &viewport);
+    assert!(renderer.text.cached_atlas_statistics(&cache).mask_size >= 1024);
+
+    for frame in 0..300 {
+        cache.update(vec![section(format!("Settings {}", frame % 10), 16.0)]);
+        record(&mut renderer, &cache);
+        present(&mut renderer, Present::Reused, &texture, &viewport);
+        if renderer.text.cached_atlas_statistics(&cache).shrinks > 0 {
+            let before = super::read_pixels(&engine, &texture);
+            assert!(before.chunks_exact(4).any(|pixel| pixel[0] > 128));
+            assert!(renderer.reuse_frame());
+            present(&mut renderer, Present::Reused, &texture, &viewport);
+            let after = super::read_pixels(&engine, &texture);
+            assert!(
+                before == after,
+                "cached text changed after atlas compaction"
+            );
+            return;
+        }
+    }
+
+    panic!("the cached atlas did not shrink");
+}
