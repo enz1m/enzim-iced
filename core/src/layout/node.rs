@@ -835,19 +835,14 @@ impl Node {
 }
 
 impl Node {
-    /// The geometry and declarations `tree` holds after its last layout,
-    /// without its descendants (enzICED).
-    ///
-    /// A parent measuring a child through [`Measure`] receives this; applying
-    /// the parent's node writes back only what the parent placed.
+    /// Returns the measured node's geometry and declarations without descendants.
     pub fn of(tree: &Tree) -> Self {
         let mut node = tree.presentation.as_deref().cloned().unwrap_or_default();
         node.bounds = Rectangle::new(
             Point::new(tree.translation.x, tree.translation.y),
             tree.size,
         );
-        // A wrapper that lays out as its child answers with that child's
-        // sizing, as its node used to be the child's own.
+        // A transparent wrapper reports the sizing of the child it measures.
         if !node.declares_layout() {
             let mut inner = tree;
             while let Some(index) = inner.pass_through_child() {
@@ -864,11 +859,8 @@ impl Node {
         node
     }
 
-    /// The geometry and declarations of `tree` and all its descendants,
-    /// positioned at `tree`'s translation (enzICED).
-    ///
-    /// Allocates the whole subtree; meant for lowering, projection and
-    /// fingerprints, not per-frame paint.
+    /// Copies the entire laid-out subtree, positioned at the tree's translation.
+    /// This allocates for every descendant.
     pub fn snapshot(tree: &Tree) -> Self {
         let mut node = Self::of(tree);
         if !tree.children.is_empty() {
@@ -905,29 +897,22 @@ impl Node {
         }
     }
 
-    /// Declares this node synthetic: it wraps its only child, which pairs
-    /// with the widget tree in its place (enzICED).
-    ///
-    /// Applying the parent keeps this node, without its child, as the
-    /// child tree's [interposed](Tree::interposed) node, and gives the child
-    /// tree its position in the parent; snapshots rebuild the level.
+    /// Inserts a synthetic node between this allocation and its only child.
+    /// The child keeps its own widget tree and the wrapper is retained as its
+    /// [interposed node](Tree::interposed).
     pub fn interposed(mut self) -> Self {
         debug_assert_eq!(self.children.len(), 1, "an interposed node wraps one child");
         self.interposed = true;
         self
     }
 
-    /// Declares that this node places only as many of its tree's children
-    /// as it has, in order; the rest are laid out but never shown (a
-    /// measuring twin) (enzICED).
+    /// Places only the prefix of tree children represented by this node.
     pub fn with_placed_prefix(self) -> Self {
         let placed = (0..self.children.len()).collect::<Vec<_>>();
         self.with_placed(placed)
     }
 
-    /// Declares which of its tree's children this node's children place,
-    /// in order; the others are laid out but never shown (the inactive
-    /// branches of a switch) (enzICED).
+    /// Places the tree children selected by index, in this node's child order.
     pub fn with_placed(mut self, placed: impl Into<std::sync::Arc<[usize]>>) -> Self {
         let placed = placed.into();
         debug_assert_eq!(
@@ -939,30 +924,23 @@ impl Node {
         self
     }
 
-    /// Attaches the extent of the subtree this node was measured from, for a
-    /// parent that reads descendant overhang from a shallow node (enzICED).
+    /// Records descendant extent on a shallow node for measuring overhang.
     pub fn with_measured_extent(mut self, extent: Rectangle) -> Self {
         self.measured_extent = Some(extent);
         self
     }
 
-    /// Declares that this node lists its tree's children in reverse, the
-    /// way a mirrored row lays out in visual order while its trees keep
-    /// logical order (enzICED).
+    /// Reverses placement order while preserving the tree's logical child order.
     pub fn with_reversed_children(mut self, reversed: bool) -> Self {
         self.reversed_children = reversed;
         self
     }
 
-    /// Writes this node's geometry and declarations into `tree` (enzICED).
+    /// Writes geometry and declarations into `tree`.
     ///
-    /// A childless node leaves the tree's descendants as their own layout
-    /// left them. Otherwise its children pair with the tree's in order: a
-    /// node that places a child it did not lay out through `tree.children`
-    /// is a layout defect. The one exception is a leaf widget: its tree has
-    /// no children, so the node's children are its own synthetic parts (an
-    /// input's text and caret) and stay with its declarations, reachable
-    /// through [`Layout::synthetic`](super::Layout::synthetic).
+    /// Children pair with the laid-out tree children unless a placement order
+    /// was declared. For leaf widgets, the children become
+    /// [synthetic parts](super::Layout::synthetic).
     pub fn apply(mut self, tree: &mut Tree) {
         self.passed_sizing = None;
         self.measured_extent = None;
@@ -1009,10 +987,7 @@ impl Node {
             } else {
                 (child, None)
             };
-            // A childless node over a laid-out subtree must be what that
-            // subtree last measured; an earlier probe's size would pair
-            // with a later layout's descendants. Collapsing a child to
-            // nothing (a hidden slot) is deliberate.
+            // An earlier probe can have stale geometry even when the child tree is current.
             debug_assert!(
                 !child.children.is_empty()
                     || tree.children.is_empty()
@@ -1035,12 +1010,7 @@ impl Node {
         }
     }
 
-    /// The only child of an undeclared wrapper that hands it its whole
-    /// allocation (enzICED).
-    ///
-    /// Before layout lived in the widget tree such a wrapper returned its
-    /// child's node as its own, so owned presentation never saw it; lowering
-    /// and projection still look through it.
+    /// Returns the only child when an undeclared wrapper gives it the whole allocation.
     pub(crate) fn transparent_child(&self) -> Option<&Node> {
         match self.children.as_slice() {
             [child]
@@ -1080,12 +1050,7 @@ impl Node {
     }
 }
 
-/// Lays out a widget into its [`Tree`] and returns what it laid out as a
-/// [`Node`] (enzICED).
-///
-/// The bridge between upstream's tree-owned layout and the fork's node
-/// builders: a parent measures its children, arranges the returned nodes
-/// and [applies](Node::apply) its own node to its tree.
+/// Measures a widget in its tree so the parent can position the returned node.
 pub trait Measure<Message, Theme, Renderer> {
     /// Lays out into `tree` and returns [`Node::of`] it, at the origin.
     fn measure(&mut self, tree: &mut Tree, renderer: &Renderer, limits: &super::Limits) -> Node;
@@ -1107,9 +1072,7 @@ where
 {
     fn measure(&mut self, tree: &mut Tree, renderer: &Renderer, limits: &super::Limits) -> Node {
         self.layout(tree, renderer, limits);
-        // At the origin, as a fresh layout result: the tree's translation is
-        // where the parent placed it last time, and a parent that moves its
-        // child relatively must not accumulate it.
+        // Clear the old parent translation before applying a relative placement.
         Node::of(tree).move_to(Point::ORIGIN)
     }
 
@@ -1124,8 +1087,7 @@ where
     }
 }
 
-/// A [`Node`] placed at an absolute position: the fork's owned counterpart
-/// of a [`Layout`](super::Layout), walked by presentation lowering.
+/// A node positioned in absolute coordinates for retained layout.
 #[derive(Debug, Clone, Copy)]
 pub struct Placed<'a> {
     pub(super) position: Point,
@@ -1284,8 +1246,7 @@ impl<'a> Placed<'a> {
 }
 
 impl Tree {
-    /// The child a wrapper lays out as, when it hands that child its whole
-    /// allocation (see [`super::pass_through`]) (enzICED).
+    /// The child receiving the wrapper's whole allocation. See [`super::pass_through`].
     pub fn pass_through_child(&self) -> Option<usize> {
         let index = match self.presentation() {
             Some(node) if node.declares_layout() => return None,
@@ -1301,7 +1262,7 @@ impl Tree {
         (child.translation == Vector::ZERO && child.size == self.size).then_some(index)
     }
 
-    /// The owned-presentation declarations of the last layout, if any (enzICED).
+    /// The previous layout's retained presentation declaration, if present.
     pub fn presentation(&self) -> Option<&Node> {
         self.presentation.as_deref()
     }
@@ -1381,12 +1342,8 @@ impl Tree {
     }
 }
 
-/// Lays `tree` out as its child `index`, which holds the whole allocation:
-/// a wrapper whose layout is its child's (enzICED).
-///
-/// Before layout lived in the widget tree such a wrapper returned its
-/// child's node as its own. The tree's other children (a popup laid out for
-/// an overlay) stay unplaced, as they were absent from that node.
+/// Gives a wrapper's whole allocation to child `index`.
+/// Other tree children remain unplaced.
 pub fn pass_through(tree: &mut Tree, index: usize) {
     tree.size = tree.children[index].size;
     tree.children[index].translation = Vector::ZERO;
@@ -1396,7 +1353,7 @@ pub fn pass_through(tree: &mut Tree, index: usize) {
         return;
     }
 
-    // Laid out every frame: keep the declaration if it already says this.
+    // Reuse a matching declaration to avoid allocating on every layout.
     let current = tree.presentation.as_deref().is_some_and(|node| {
         !node.declares_beyond_placement() && node.placed.as_deref() == Some(&[index])
     });

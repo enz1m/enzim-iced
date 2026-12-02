@@ -1,8 +1,6 @@
-# enzUI softbuffer 0.4.8 ledger
+# enzUI softbuffer 0.4.8 patch
 
-## Upstream snapshot
-
-The published crates.io archive, unpacked as retrieved on 2026-10-31:
+## Upstream archive
 
 - Package / version: `softbuffer` `0.4.8`
 - Archive: <https://static.crates.io/crates/softbuffer/softbuffer-0.4.8.crate>
@@ -14,17 +12,9 @@ The published crates.io archive, unpacked as retrieved on 2026-10-31:
 
 ## Change
 
-`src/backends/wayland/buffer.rs` creates its `wl_shm` buffers as `Argb8888`
-instead of `Xrgb8888` (both places a buffer is created). Upstream 0.4.8 has no
-way to ask for alpha, so the compositor discarded the alpha channel and every
-transparent pixel of a software-rendered window showed as black: a shell
-window that clears transparent, or the rounded corners of a window that draws
-its own frame.
-
-`iced_tiny_skia` already writes premultiplied pixels in that byte order (it
-swaps red and blue into the `0xAARRGGBB` word), and the GPU renderer presents
-every window with premultiplied alpha, so both renderers now composite the
-same. An opaque window writes alpha 255 and looks as before.
+Wayland buffers use `Argb8888` so compositors can preserve transparent pixels.
+The software renderer supplies premultiplied pixels in the required byte order,
+matching the GPU renderer's premultiplied output.
 
 ## How it reaches applications
 

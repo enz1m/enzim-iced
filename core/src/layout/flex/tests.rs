@@ -457,14 +457,13 @@ fn a_fixed_child_after_an_overflowing_label_keeps_its_extent() {
         "re-measured once with the badge reserved"
     );
 
-    // A label that fits is measured once and placed as before.
+    // A fitting label needs only one measurement.
     let (bounds, measured_label) = run(50.0, 100.0);
     assert_eq!(bounds[0].width, 50.0);
     assert_eq!((bounds[1].x, bounds[1].width), (50.0, 20.0));
     assert_eq!(measured_label, 1);
 
-    // Fixed children that cannot fit at all are not reserved: the label is
-    // not starved to nothing for a badge that would overflow anyway.
+    // Reserving an oversized badge would leave the label no space.
     let (bounds, measured_label) = run(140.0, 15.0);
     assert_eq!(bounds[0].width, 15.0);
     assert_eq!(measured_label, 1);

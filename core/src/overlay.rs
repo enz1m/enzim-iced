@@ -74,43 +74,27 @@ where
         1.0
     }
 
-    /// The [`layout::Node`](crate::layout::Node) this [`Overlay`] was laid
-    /// out to, if it keeps one.
-    ///
-    /// enzICED: introspection for tests and diagnostics. An overlay that lays
-    /// itself out once at creation can report that node; a wrapper forwards
-    /// its content's. By default, it returns `None`.
+    /// Returns retained layout geometry for inspection. Defaults to `None`.
     fn node(&self) -> Option<&crate::layout::Node> {
         None
     }
 
-    /// The area this [`Overlay`] draws in, in window coordinates (enzICED).
-    ///
-    /// A runtime that shows overlays reaching past the window in popup
-    /// surfaces sizes the popup to it. By default, it is the bounds of
-    /// [`Self::node`]; an overlay laid out as a window-sized node that holds
-    /// its surfaces reports the surfaces instead.
+    /// Bounds of painted overlay content in window coordinates.
+    /// The runtime uses them to size native popup surfaces. Defaults to the
+    /// bounds of [`Self::node`].
     fn area(&self) -> Option<Rectangle> {
         self.node().map(crate::layout::Node::bounds)
     }
 
-    /// The rectangle this [`Overlay`] is placed against, in window
-    /// coordinates: the button a menu drops from, the field a list belongs
-    /// to, the point a context menu was asked for (enzICED).
-    ///
-    /// A runtime that shows overlays in popup surfaces of their own places
-    /// them against it, so the compositor can flip a menu above its button
-    /// when it does not fit below. By default, it returns `None`.
+    /// Placement anchor in window coordinates. Defaults to `None`.
+    /// Native popups can use it for compositor positioning and flipping.
     fn anchor(&self) -> Option<Rectangle> {
         None
     }
 
-    /// Whether this [`Overlay`], shown in a popup surface of its own, takes
-    /// the input grab (enzICED): keyboard focus, and dismissal by a click in
-    /// another application. A menu opened by a click grabs; a tooltip or
-    /// other hover feedback must not, since a grab needs a recent press and
-    /// a grabbing popup has to be the topmost one. By default, it returns
-    /// `false`.
+    /// Requests popup keyboard focus and outside-click dismissal.
+    /// Grabs require recent input and a topmost popup, so leave this
+    /// disabled for hover-triggered overlays. Defaults to `false`.
     fn grabs(&self) -> bool {
         false
     }
@@ -118,12 +102,8 @@ where
 
 static POPUP_REACH: std::sync::RwLock<Option<Size>> = std::sync::RwLock::new(None);
 
-/// How far, in logical pixels, an anchored overlay such as a menu, list or
-/// tooltip may extend past each edge of its window (enzICED).
-///
-/// `Some` when the runtime presents overlays that leave the window in popup
-/// surfaces of their own (`xdg_popup` on Wayland), so they are not clipped at
-/// the window edge; `None` where overlays must stay inside the window.
+/// Permitted overlay overflow per window edge, in logical pixels.
+/// Returns `None` when overlays must fit within the window.
 #[must_use]
 pub fn popup_reach() -> Option<Size> {
     *POPUP_REACH

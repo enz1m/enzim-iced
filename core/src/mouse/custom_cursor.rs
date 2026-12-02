@@ -1,12 +1,10 @@
 // Modified by enzUI contributors. See FORK.md.
 use std::sync::{Arc, Mutex};
 
-/// A cursor drawn from an image (enzICED); show it with
-/// [`Interaction::Custom`](super::Interaction::Custom).
+/// Image cursor for [`Interaction::Custom`](super::Interaction::Custom).
 ///
-/// The handle is small and `Copy`, so `mouse_interaction` can return it every
-/// frame. Images live for the rest of the program; making the same image
-/// again returns the same handle.
+/// Handles are copyable. Identical images share one handle and the image
+/// remains available for the life of the process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct CustomCursor(u32);
 

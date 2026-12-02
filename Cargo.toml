@@ -57,8 +57,7 @@ tokio = ["iced_futures/tokio"]
 smol = ["iced_futures/smol"]
 # Enables querying system information
 sysinfo = ["iced_winit/sysinfo"]
-# Enables the AccessKit (AT-SPI / UI Automation) accessibility bridge in the
-# winit backend (enzUI-ICED #162). Inert until an app registers a tree builder.
+# Accessibility activates when the application registers a tree builder.
 a11y = ["iced_winit/a11y"]
 # Enables broken "sRGB linear" blending to reproduce color management of the Web
 web-colors = ["iced_renderer/web-colors"]
@@ -82,8 +81,7 @@ advanced-shaping = ["iced_core/advanced-shaping"]
 strict-assertions = ["iced_renderer/strict-assertions"]
 # Redraws on every runtime event, and not only when a widget requests it
 unconditional-rendering = ["iced_winit/unconditional-rendering"]
-# Enables the opt-in per-window performance observer. Collection is still off
-# until `performance::enable` is called.
+# Performance data is collected only after performance::enable is called.
 performance-observer = ["iced_runtime/performance-observer", "iced_winit/performance-observer"]
 # Enables support for the `sipper` library
 sipper = ["iced_runtime/sipper"]
@@ -127,16 +125,14 @@ iced_test.workspace = true
 iced_wgpu.workspace = true
 iced_renderer.workspace = true
 
-# Used by `tests/rich_text_theme.rs` to rasterise on the CPU and read back
-# pixels, so the theme-resolution tests need no GPU.
+# Rich-text pixel tests use the software renderer.
 iced_runtime.workspace = true
 iced_tiny_skia.workspace = true
 
 iced.workspace = true
 iced.features = ["advanced"]
 
-# A windowless daemon must keep processing messages under a tight budget.
-# It runs the event loop on the main thread, so it needs its own `main`.
+# The daemon event loop requires a main-thread test entry point.
 [[test]]
 name = "background_fairness"
 harness = false
@@ -254,10 +250,7 @@ smol = "2"
 smol_str = "0.3"
 softbuffer = { version = "0.4", path = "vendor/softbuffer", default-features = false }
 sysinfo = "0.33"
-# `iced_highlighter` calls `ThemeSet::load_defaults`, which exists only under
-# syntect's `default-themes`. Requesting that one feature here, instead of
-# two-face's `syntect-default-fancy` bundle, keeps `yaml-load` -- and with it
-# the unmaintained `yaml-rust` -- out of the graph.
+# The highlighter needs syntect's default themes without the yaml-load dependency.
 syntect = { version = "5.3", default-features = false, features = ["default-themes", "parsing", "regex-fancy"] }
 thiserror = "2"
 tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }
@@ -301,15 +294,8 @@ useless_conversion = "deny"
 [workspace.lints.rustdoc]
 broken_intra_doc_links = "forbid"
 
-# accesskit_winit 0.34 depends on crates.io `winit ^0.30.5`; iced depends on a
-# git fork of winit (enzWinit, based on 0.30.8). Without this
-# patch Cargo would resolve two separate winit crates whose types don't unify,
-# breaking the AccessKit adapter (which takes `&winit::window::Window`). Force
-# the crates.io winit slot to iced's fork so there is a single winit in the
-# dependency graph. Same rev as the direct dependency above. (enzICED fork,
-# enzUI-ICED #162.)
-# Applications enabling a11y must copy the patch table to their workspace root.
-# Cargo does not inherit dependency patch tables. See docs/DEPENDENCIES.md.
+# The AccessKit adapter and iced must share one winit Window type.
+# Copy these patches to the consumer workspace root when enabling accessibility.
 [patch.crates-io]
 winit = { git = "https://github.com/enz1m/enzim-winit.git", rev = "405e1caca89357f6da20eafe7ed8abc686567092" }
 zbus = { git = "https://github.com/enz1m/enzim-zbus.git", rev = "e182645b56d15e637bb6c8144f99ebfa7f900716" }

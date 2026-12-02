@@ -27,10 +27,10 @@ pub enum Event {
     /// A touch event
     Touch(touch::Event),
 
-    /// A touchpad gesture (enzICED)
+    /// A touchpad gesture.
     Gesture(crate::gesture::Event),
 
-    /// A drawing tablet tool (enzICED)
+    /// A drawing tablet tool event.
     Stylus(crate::stylus::Event),
 
     /// An input method event

@@ -149,7 +149,6 @@ impl Specification {
                 trailing: false,
             };
         }
-        // The list slot is placed after the tab run with one gap between them.
         let strip_area = (available - self.list_width - self.gap).max(0.0);
         let shown = (1..count)
             .rev()
@@ -175,9 +174,7 @@ impl Specification {
     pub fn plan(&self, available: f32) -> Plan {
         let available = available.max(0.0);
         let trailing = self.trailing_width.filter(|width| available >= *width);
-        // Every displayed slot is placed one gap after the previous one, so a
-        // trailing affordance costs its width plus the gap before it; without
-        // that the row overran its box and the trailing control was clipped.
+        // Reserve the gap as well as the trailing control's width.
         let trailing_reserve = trailing.map_or(0.0, |width| width + self.gap);
         let mut plan = self.tab_area((available - trailing_reserve).max(0.0));
         let mut show_trailing = trailing.is_some();
@@ -311,10 +308,6 @@ mod tests {
         }
     }
 
-    /// Every displayed slot, gaps included, fits the allocation. Before the
-    /// planner reserved the gaps before the list and trailing slots, a folded
-    /// row with a trailing affordance overran its box by those gaps and the
-    /// trailing control was clipped away.
     #[test]
     fn displayed_slots_and_their_gaps_fit_the_allocation() {
         for trailing in [None, Some(28.0)] {

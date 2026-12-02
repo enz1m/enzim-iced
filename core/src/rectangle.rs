@@ -197,9 +197,7 @@ impl Rectangle<f32> {
         let x = self.x.max(other.x);
         let y = self.y.max(other.y);
 
-        // An infinite extent reaches `+inf` whatever its origin; summing
-        // `NEG_INFINITY + INFINITY` would be NaN, so `INFINITE` would not
-        // intersect itself.
+        // An infinite extent must reach positive infinity even at a negative-infinite origin.
         let far = |origin: f32, extent: f32| {
             if extent == f32::INFINITY {
                 f32::INFINITY
@@ -382,24 +380,7 @@ impl Rectangle<f32> {
         let angle = angle.into().0 - FRAC_PI_2;
         let r = Vector::new(f32::cos(angle), f32::sin(angle));
 
-        // enzICED #536.2: SUM of the projected half-axes, not `max`.
-        //
-        // `chord` returns the endpoints of the gradient line for direction
-        // `r`. For an axis-aligned rectangle the distance from the centre to
-        // the supporting plane in direction `r` is the support function
-        //
-        //     |r.x| * w/2 + |r.y| * h/2
-        //
-        // i.e. the *sum* of the two projected half-axes. `max` is correct
-        // only when one term is zero -- an axis-aligned direction (0/90/180/
-        // 270 degrees), where `max` and the sum coincide (exactly at 90
-        // degrees; to within the trig rounding of the near-zero cos/sin at
-        // the others). For any diagonal direction `max` under-spans: the
-        // endpoints fall short of
-        // the far corners, so renderers pad those corners with the endpoint
-        // colours and a 45-degree gradient on a square flattens into solid
-        // bands at two corners. The sum makes every corner project onto the
-        // returned segment within [0, 1] at every angle.
+        // Sum the projected half-extents so the gradient spans every corner.
         let distance_to_rect = f32::abs(r.x * self.width / 2.0) + f32::abs(r.y * self.height / 2.0);
 
         let center = self.center();
@@ -521,17 +502,7 @@ mod tests {
         }
     }
 
-    /// The old implementation, kept verbatim so the axis-aligned agreement
-    /// claim is a *test* and not a comment.
-    ///
-    /// In *exact* arithmetic, at 0/90/180/270 degrees one of the two
-    /// projected half-axes is zero, so `max` and the sum coincide. In `f32`
-    /// the trig calls do not return exact zeros: `cos(-PI/2)` is `-4.37e-8`,
-    /// not `0`, so at 0/180/270 degrees the sum adds a sub-micron term the
-    /// `max` dropped (measured maximum discrepancy over these four angles on
-    /// an 80x40 rect: 3.8e-6 px). 90 degrees is the one angle where the
-    /// zeroed term (`sin(0)`) is *exactly* zero, so there the two agree
-    /// byte-for-byte. Both facts are asserted below.
+    // Reference length for axis-aligned chords, within trigonometric rounding.
     fn chord_max(bounds: &Rectangle<f32>, angle: f32) -> (Point, Point) {
         let a = angle - std::f32::consts::FRAC_PI_2;
         let r = Vector::new(f32::cos(a), f32::sin(a));
@@ -545,10 +516,6 @@ mod tests {
 
     #[test]
     fn axis_aligned_angles_agree_with_the_max_formula() {
-        // Both a square and a non-square rectangle. At axis-aligned angles
-        // one projected half-axis is zero *in exact arithmetic*, so `max`
-        // and the sum coincide; in `f32` they differ only by the trig
-        // rounding error, which must stay well under a pixel.
         for bounds in [rect(100.0, 100.0), rect(80.0, 40.0)] {
             for angle in [
                 0.0,
@@ -558,8 +525,6 @@ mod tests {
             ] {
                 let (s_new, e_new) = bounds.chord(Radians(angle));
                 let (s_old, e_old) = chord_max(&bounds, angle);
-                // Sub-pixel: the only difference is the |cos/sin| ~= 1e-7
-                // residual times the half-axis, ~= 4e-6 px at most here.
                 let tol = 1e-4;
                 assert!(
                     (s_new.x - s_old.x).abs() < tol
@@ -575,10 +540,7 @@ mod tests {
 
     #[test]
     fn ninety_degrees_is_byte_identical_to_the_max_formula() {
-        // 90 degrees is the one axis-aligned angle whose zeroed term
-        // (`sin(0)`) is *exactly* zero in f32, so `max` and the sum are
-        // bit-for-bit identical. This pins the strongest form of the
-        // "axis-aligned cases do not move" guarantee where it is achievable.
+        // At this angle sin(0) is exact, so bitwise agreement is expected.
         for bounds in [rect(100.0, 100.0), rect(80.0, 40.0)] {
             let angle = std::f32::consts::FRAC_PI_2;
             let (s_new, e_new) = bounds.chord(Radians(angle));
@@ -590,11 +552,7 @@ mod tests {
         }
     }
 
-    /// Project point `p` onto the segment `(start, end)` and return the
-    /// parameter t such that p_proj = start + t * (end - start). For every
-    /// corner of the rectangle t must lie in [0, 1], i.e. the corner's
-    /// gradient coordinate is between the two endpoint colours -- no corner
-    /// is left outside the span to be padded with an endpoint colour.
+    // Gradient coordinate of a point relative to the endpoint colors.
     fn project_t(start: Point, end: Point, p: Point) -> f32 {
         let dx = end.x - start.x;
         let dy = end.y - start.y;
@@ -604,8 +562,6 @@ mod tests {
 
     #[test]
     fn every_corner_projects_within_the_segment_at_all_angles() {
-        // The property that "remove the class" demands: at *every* angle,
-        // every corner projects into [0, 1]. `max` fails this for diagonals.
         for bounds in [rect(100.0, 100.0), rect(120.0, 40.0), rect(40.0, 120.0)] {
             let corners = [
                 Point::new(bounds.x, bounds.y),
@@ -613,7 +569,6 @@ mod tests {
                 Point::new(bounds.x, bounds.y + bounds.height),
                 Point::new(bounds.x + bounds.width, bounds.y + bounds.height),
             ];
-            // Sweep a full turn in 5-degree steps.
             for step in 0..72 {
                 let angle = step as f32 * (PI / 36.0);
                 let (start, end) = bounds.chord(Radians(angle));
@@ -630,20 +585,10 @@ mod tests {
 
     #[test]
     fn diagonal_gradient_spans_the_full_square() {
-        // 45 degrees on a square: the endpoints must reach the opposite
-        // corners. With `max` the half-length is max(|rx|*50,|ry|*50) =
-        // 0.707*50 ~= 35.4, so the chord stops short and the far corners
-        // project to t > 1. The sum formula gives |rx|*50 + |ry|*50 =
-        // 0.707*50 + 0.707*50 ~= 70.71 half-length -- exactly the
-        // centre-to-corner distance -- so the two far corners sit at
-        // t = 0 and t = 1.
         let bounds = rect(100.0, 100.0);
         let angle = std::f32::consts::FRAC_PI_4; // 45 degrees
         let (start, end) = bounds.chord(Radians(angle));
 
-        // The far corners of a 45-degree chord are top-left and
-        // bottom-right (or the other pair depending on sign); at least two
-        // corners must land at the endpoints (t ~= 0 and t ~= 1).
         let corners = [
             Point::new(bounds.x, bounds.y),
             Point::new(bounds.x + bounds.width, bounds.y),
@@ -662,7 +607,6 @@ mod tests {
             "no corner reaches the end endpoint: max t = {max_t}, ts = {ts:?}"
         );
 
-        // The chord spans corner to corner: full length sqrt(2)*100.
         let len = ((end.x - start.x).powi(2) + (end.y - start.y).powi(2)).sqrt();
         let expected = std::f32::consts::SQRT_2 * 100.0;
         assert!(
@@ -673,8 +617,6 @@ mod tests {
 
     #[test]
     fn zero_dimension_does_not_produce_nan() {
-        // Zero width/height is expressible intent (a degenerate rectangle)
-        // and must degrade cleanly, never to NaN.
         for bounds in [rect(0.0, 100.0), rect(100.0, 0.0), rect(0.0, 0.0)] {
             for step in 0..8 {
                 let angle = step as f32 * (PI / 4.0);

@@ -15,14 +15,14 @@ its upstream history and MIT license are preserved.
 - Text editing, font matching, rich text, smooth scrolling and input method improvements.
 - Native window controls, accessibility integration and frame diagnostics.
 
-See [FORK.md](FORK.md) for provenance and the commit organization,
+See [FORK.md](FORK.md) for provenance and supported behavior,
 [DEPENDENCIES.md](docs/DEPENDENCIES.md) for the public dependency pins,
 [VALIDATION.md](VALIDATION.md) for checks and limitations, and
 [upstream's README](README.upstream.md) for the original project overview.
 
 ## Build
 
-The preparation is verified on Linux with Rust 1.95.0.
+Check the workspace on Linux with Rust 1.95.0:
 
 ```sh
 cargo +1.95.0 check --locked --workspace --all-targets --all-features
@@ -36,7 +36,6 @@ All external fork sources are public and pinned to full Git revisions. The
 software-rendering alpha fix is bundled under `vendor/softbuffer` with its licenses.
 
 The source fork is published at [enz1m/enzim-iced](https://github.com/enz1m/enzim-iced).
-The reviewed Gitea source history is retained unchanged.
 
 ## License
 

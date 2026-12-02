@@ -1,8 +1,8 @@
 // Modified by enzUI contributors. See FORK.md.
-//! Touchpad gestures (enzICED).
+//! Touchpad input events.
 use crate::Vector;
 
-/// Where a gesture is in its life.
+/// The phase of an active touchpad gesture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Phase {
     /// The fingers touched down.

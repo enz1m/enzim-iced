@@ -6,8 +6,7 @@ use crate::renderer;
 use crate::widget;
 use crate::{Event, Shell};
 
-/// The bounds an overlay's layer asks for: larger than any window, so the
-/// enclosing clip (the window) decides (enzICED).
+// Leave clipping to the enclosing window clip.
 const OVERLAY_LAYER: crate::Rectangle = crate::Rectangle {
     x: -1.0e6,
     y: -1.0e6,
@@ -77,11 +76,7 @@ where
                             != mouse::Interaction::None
                 });
 
-                // enzICED: each overlay draws in a layer of its own, above
-                // the content beneath it. Within one layer every fill comes
-                // before every glyph, so the window's text showed through a
-                // popup that opened no layer itself. The window clips the
-                // layer.
+                // Separate layers keep lower glyphs behind higher fills.
                 renderer.with_layer(OVERLAY_LAYER, |renderer| {
                     element.as_overlay().draw(
                         renderer,
@@ -108,10 +103,7 @@ where
         recurse(&mut self.children, renderer, theme, style, cursor);
     }
 
-    /// The smallest rectangle holding every overlay of the group, nested
-    /// ones included, that reports its area, in window coordinates
-    /// (enzICED); see [`overlay::Overlay::area`]. `None` when no overlay
-    /// reports one.
+    /// Union of reported overlay areas, including nested overlays, in window coordinates.
     pub fn bounds(&mut self, renderer: &Renderer) -> Option<crate::Rectangle> {
         fn recurse<Message, Theme, Renderer>(
             children: &mut [overlay::Element<'_, Message, Theme, Renderer>],
@@ -137,8 +129,7 @@ where
         bounds
     }
 
-    /// The anchor of the first overlay of the group, nested ones included,
-    /// that reports one (enzICED); see [`overlay::Overlay::anchor`].
+    /// The earliest reported anchor, including nested overlays.
     pub fn anchor(&mut self, renderer: &Renderer) -> Option<crate::Rectangle> {
         fn recurse<Message, Theme, Renderer>(
             children: &mut [overlay::Element<'_, Message, Theme, Renderer>],
@@ -162,8 +153,7 @@ where
         recurse(&mut self.children, renderer)
     }
 
-    /// Whether any overlay of the group, nested ones included, takes the
-    /// input grab (enzICED); see [`overlay::Overlay::grabs`].
+    /// Whether this group or a nested overlay requests an input grab.
     pub fn grabs(&mut self, renderer: &Renderer) -> bool {
         fn recurse<Message, Theme, Renderer>(
             children: &mut [overlay::Element<'_, Message, Theme, Renderer>],
@@ -285,13 +275,7 @@ where
         cursor: mouse::Cursor,
         renderer: &Renderer,
     ) -> mouse::Interaction {
-        // #910: the topmost overlay wins. Children are sorted by index, so
-        // they are walked from the last (highest) to the first, and a nested
-        // overlay sits above the one that opened it. The first non-`None`
-        // interaction is the overlay the user can see. Ranking by `max()`
-        // follows the `Interaction` enum's declaration order instead, so a
-        // buried text field's `Text` would beat an open dropdown's `Pointer`
-        // even though the dropdown covers the field.
+        // Select interaction in reverse paint order so covered overlays cannot win.
         fn recurse<Message, Theme, Renderer>(
             children: &mut [overlay::Element<'_, Message, Theme, Renderer>],
             cursor: mouse::Cursor,

@@ -13,7 +13,7 @@ pub struct Font {
     pub stretch: Stretch,
     /// The [`Style`] of the [`Font`].
     pub style: Style,
-    /// The [`Numeric`] figures of the [`Font`] (enzICED).
+    /// The figure style for digits.
     pub numeric: Numeric,
 }
 
@@ -210,7 +210,7 @@ pub enum Style {
     Oblique,
 }
 
-/// The figures a [`Font`] draws digits with (enzICED).
+/// Selects proportional or tabular digits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Numeric {
     /// The font's default figures, each as wide as its shape.

@@ -31,6 +31,6 @@ pub enum Interaction {
     AllScroll,
     ZoomIn,
     ZoomOut,
-    /// A cursor drawn from an image (enzICED).
+    /// A cursor drawn from an image.
     Custom(super::CustomCursor),
 }

@@ -40,34 +40,25 @@ impl Limits {
         }
     }
 
-    /// No limits: zero minimum and unbounded maximum.
-    ///
-    /// enzICED compatibility for code written before upstream #3472, which
-    /// removed it.
+    /// Zero minimum with an unbounded maximum.
     pub const NONE: Limits = Limits::new(Size::ZERO, Size::INFINITE);
 
-    /// The pre-#3472 constructor: no infinite axis.
-    ///
-    /// enzICED compatibility; new code calls [`with_flags`](Self::with_flags).
+    /// Creates limits with finite axes. See [`Self::with_flags`] for infinite axes.
     pub const fn with_compression(min: Size, max: Size, compression: Size<bool>) -> Self {
         Limits::with_flags(min, max, compression, Size::new(false, false))
     }
 
-    /// The minimum [`Size`], as the pre-#3472 accessor returned it
-    /// (enzICED compatibility; the field is public now).
+    /// Returns the minimum size.
     pub fn min(&self) -> Size {
         self.min
     }
 
-    /// The effective maximum [`Size`], as the pre-#3472 accessor meant it:
-    /// [`f32::INFINITY`] on an [`infinite`](Self::infinite) axis. This is
-    /// exactly [`bounds`](Self::bounds) (enzICED compatibility).
+    /// Returns the effective maximum, with infinity on unbounded axes.
     pub fn max(&self) -> Size {
         self.bounds()
     }
 
-    /// Whether fluid lengths are compressed, as the pre-#3472 accessor
-    /// returned it (enzICED compatibility; the field is public now).
+    /// Returns whether these limits compress fluid lengths.
     pub fn compression(&self) -> Size<bool> {
         self.compression
     }
@@ -117,8 +108,7 @@ impl Limits {
             Length::Bounded { bounds, sizing } => {
                 match bounds {
                     length::Bounds::Min(min) => {
-                        // enzICED: an incoming minimum (a floor such as
-                        // `min_height`) still holds; upstream drops it.
+                        // A bounded length preserves the incoming minimum.
                         self.min.width = if self.infinite.width {
                             min
                         } else {
@@ -183,8 +173,7 @@ impl Limits {
             Length::Bounded { bounds, sizing } => {
                 match bounds {
                     length::Bounds::Min(min) => {
-                        // enzICED: an incoming minimum (a floor such as
-                        // `min_height`) still holds; upstream drops it.
+                        // A bounded length preserves the incoming minimum.
                         self.min.height = if self.infinite.height {
                             min
                         } else {

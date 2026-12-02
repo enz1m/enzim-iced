@@ -56,8 +56,7 @@ pub enum Event {
     /// The keyboard modifiers have changed.
     ModifiersChanged(Modifiers),
 
-    /// Caps Lock was switched on (`true`) or off (enzICED). Sent when it
-    /// changes, including when a window gains keyboard focus with it on;
-    /// reported on Wayland and X11.
+    /// Reports Caps Lock state changes on Wayland and X11.
+    /// Also sent when a window gains focus with Caps Lock active.
     CapsLockChanged(bool),
 }

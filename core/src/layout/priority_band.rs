@@ -131,14 +131,12 @@ pub fn subtree_extent(node: &Node) -> Rectangle {
     layout_extent(super::Placed::with_offset(crate::Vector::ZERO, node))
 }
 
-/// [`subtree_extent`] of a laid out tree, relative to its origin, walking
-/// the tree without building a snapshot (enzICED).
+/// Computes laid-out tree extent without allocating a node snapshot.
 pub fn tree_extent(tree: &crate::widget::Tree) -> Rectangle {
     layout_extent_in(super::Layout::new(tree.size), tree)
 }
 
-/// [`layout_extent`] over a widget's tree, without building a snapshot
-/// (enzICED).
+/// Computes layout extent directly from the widget tree.
 pub fn layout_extent_in(layout: super::Layout, tree: &crate::widget::Tree) -> Rectangle {
     let bounds = layout.bounds();
     let mut extent = (bounds.width > 0.0 && bounds.height > 0.0).then_some(bounds);
@@ -156,8 +154,7 @@ pub fn layout_extent_in(layout: super::Layout, tree: &crate::widget::Tree) -> Re
     extent.unwrap_or(Rectangle::new(layout.position(), Size::ZERO))
 }
 
-/// [`content_clip`] over a widget's tree, without building a snapshot
-/// (enzICED).
+/// Computes the content clip directly from the widget tree.
 pub fn content_clip_in(
     layout: super::Layout,
     tree: &crate::widget::Tree,
@@ -305,7 +302,6 @@ pub fn try_resolve<E>(
     let shrink = Limits::new(Size::ZERO, Size::INFINITE)
         .width(Length::Shrink)
         .height(Length::Shrink);
-    // The actions' measured inline width, when they report one.
     let mut action_intrinsic = None;
     let action_floor = if policy.has_actions {
         let floor_limits = Limits::new(
@@ -336,12 +332,10 @@ pub fn try_resolve<E>(
     } else {
         content_available
     };
-    // The leading content's intrinsic width: the controls before the title,
-    // which never shorten (a window title reports none).
+    // Reserve fixed leading controls before allocating a flexible title.
     let mut content_intrinsic = None;
     let content_limits = if let Some(minimum) = policy.fluid_content_min_width {
-        // A measured run is exact (group separators, a collector only when
-        // one renders); the slot estimate stands in only without it.
+        // Prefer measured widths because separators and the collector can be conditional.
         let reserve = action_intrinsic.unwrap_or(policy.action_reserve_width);
         let wide = (content_available - reserve - policy.spacing).max(minimum);
         let want = wide.min(content_cap);
@@ -352,7 +346,6 @@ pub fn try_resolve<E>(
             content_intrinsic = Some(intrinsic);
             intrinsic
         } else {
-            // Probed once: the centre reads no floor rather than probing again.
             content_intrinsic = Some(0.0);
             content_cap
         };
@@ -375,10 +368,7 @@ pub fn try_resolve<E>(
         content_node
     };
     let controls_x = (total_w - trail - controls_width).max(lead);
-    // The centre yields to the window controls and to the actions' floor
-    // (at least their overflow trigger), so a narrow band never leaves a
-    // command unreachable; it stays centred on the band, so it gives up
-    // width on both sides.
+    // Keep commands reachable by reducing the centred slot symmetrically.
     let action_reserve = if has_actions {
         action_floor + policy.spacing
     } else {
@@ -389,8 +379,6 @@ pub fn try_resolve<E>(
     } else {
         0.0
     };
-    // It yields to the leading controls too: they never shorten, the title
-    // after them does.
     let lead_zone = if policy.has_center {
         let floor = match content_intrinsic {
             Some(width) => width,
@@ -417,15 +405,12 @@ pub fn try_resolve<E>(
     let center_node = layout(CENTER, &center_limits, Pass::Layout)?;
     let center_x = ((total_w - center_node.size().width) / 2.0).max(0.0);
     let center_node = centre_y(center_node.move_to(Point::new(center_x, 0.0)));
-    // What the centre paints, which can spill past a slot squeezed narrower
-    // than its content (a collapsed search trigger keeps its size). The
-    // leading content ends before it and the commands start after it.
+    // Reserve painted bounds because a search trigger can exceed its allocation.
     let center_paint = policy
         .has_center
         .then(|| subtree_extent(&center_node))
         .filter(|extent| extent.width > 0.0);
-    // A slot narrower than what its content paints is laid out again at that
-    // width: a container squeezed to nothing draws none of its children.
+    // Re-measure visible material that is wider than its slot.
     let (center_node, center_paint) = match center_paint {
         Some(extent) if extent.width > center_node.size().width + policy.spill_epsilon => {
             let wide = Limits::new(Size::ZERO, Size::new(extent.width, total_h));

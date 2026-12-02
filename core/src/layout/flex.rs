@@ -459,11 +459,8 @@ pub fn try_resolve_content<C: TryContent>(
         nodes.push(layout);
     }
 
-    // A fixed-size static child keeps its extent. In-order measurement lets
-    // an earlier shrinking sibling (a long label before a badge) claim the
-    // space first and crush the fixed child; when that happened, measure
-    // the static children again with every later fixed extent reserved, so
-    // the label elides or wraps instead. Rows that fit are measured once.
+    // Reserve fixed widths if measuring shrinking siblings first leaves too
+    // little room for fixed children.
     let fixed_main = |meta: &Meta| match (meta.category, meta.main) {
         (Category::Static, Length::Fixed(main)) => Some(main),
         _ => None,
@@ -474,8 +471,7 @@ pub fn try_resolve_content<C: TryContent>(
         });
     let mut room = axis.main(limits.max) - total_spacing - deferred_main;
     let mut reserve: f32 = metas.iter().filter_map(fixed_main).sum();
-    // When the fixed children alone do not fit, reserving them would starve
-    // every earlier child; keep in-order measurement there.
+    // Keep in-order measurement when fixed children alone exceed the available width.
     if crushed && reserve <= room {
         cross = 0.0;
         for i in 0..count {

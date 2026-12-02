@@ -1,6 +1,5 @@
 // Modified by enzUI contributors. See FORK.md.
-//! The bridge between tree-owned layout and the fork's owned nodes
-//! (enzICED).
+//! Tests measurement and placement between widget trees and owned layout nodes.
 use super::*;
 use crate::layout::{self, Layout, Limits};
 use crate::{Length, Size};
@@ -15,8 +14,6 @@ fn spacer(width: f32, height: f32) -> Node {
     layout::empty(&Limits::NONE, Length::Fixed(width), Length::Fixed(height))
 }
 
-/// Sabotage: skip the per-child `apply` and the second child keeps its
-/// origin.
 #[test]
 fn applying_a_node_places_the_trees_children() {
     let mut tree = tree(2);
@@ -39,10 +36,6 @@ fn applying_a_node_places_the_trees_children() {
     );
 }
 
-/// A node measured from a laid out tree carries that tree's declarations,
-/// and applying it back keeps them.
-///
-/// Sabotage: store `None` in `apply` and the identity is lost.
 #[test]
 fn a_measured_node_round_trips_its_declarations() {
     let mut tree = tree(0);
@@ -58,11 +51,6 @@ fn a_measured_node_round_trips_its_declarations() {
     assert_eq!(tree.presentation_node(), id);
 }
 
-/// A leaf widget's synthetic parts have no trees of their own; they stay
-/// with its declarations.
-///
-/// Sabotage: drop the node's children for a childless tree in `apply` and
-/// the parts disappear.
 #[test]
 fn a_leaf_keeps_its_synthetic_parts() {
     let mut tree = tree(0);
@@ -80,12 +68,6 @@ fn a_leaf_keeps_its_synthetic_parts() {
     assert_eq!(Node::snapshot(&tree).children().len(), 1);
 }
 
-/// An undeclared wrapper that hands its only child its whole allocation is
-/// transparent to owned presentation, as it was when it returned the
-/// child's node as its own.
-///
-/// Sabotage: drop the `transparent_child` branch in lowering and the
-/// wrapped program is refused.
 #[test]
 fn lowering_looks_through_an_undeclared_wrapper() {
     let clip = Rectangle::with_size(Size::new(100.0, 100.0));
@@ -109,8 +91,6 @@ fn lowering_looks_through_an_undeclared_wrapper() {
     );
 }
 
-/// Sabotage: stop descending in `Tree::presentation_node` and the wrapped
-/// identity is `None`.
 #[test]
 fn a_trees_presentation_identity_looks_through_wrappers() {
     let mut wrapper = tree(1);
@@ -139,11 +119,6 @@ fn placing_a_stale_probe_is_a_layout_defect() {
     Node::with_children(Size::new(20.0, 20.0), vec![probe]).apply(&mut parent);
 }
 
-/// A node that lists its tree's children in reverse places each child in
-/// its own tree and snapshots back in its own order.
-///
-/// Sabotage: pair children in order in `apply` and the first tree takes the
-/// last slot's geometry.
 #[test]
 fn reversed_children_pair_with_their_own_trees() {
     let mut tree = tree(2);
@@ -165,11 +140,6 @@ fn reversed_children_pair_with_their_own_trees() {
     );
 }
 
-/// A synthetic slot between a strip and its child keeps its own geometry
-/// and declarations on the child's tree, and snapshots rebuild the level.
-///
-/// Sabotage: pair the slot itself with the child's tree in `place` and the
-/// child's descendants are mispaired (the debug check panics).
 #[test]
 fn an_interposed_slot_rides_on_its_childs_tree() {
     let mut strip = tree(1);
@@ -194,15 +164,10 @@ fn an_interposed_slot_rides_on_its_childs_tree() {
     assert_eq!(slot.size(), Size::ZERO);
     assert_eq!(slot.children()[0].position(), Point::new(1.0, 2.0));
 
-    // A projection of the snapshot applies back through the same slot.
     snapshot.apply(&mut strip);
     assert_eq!(strip.children[0].translation, Vector::new(21.0, 2.0));
 }
 
-/// A node that places only its tree's first children (a measuring twin
-/// stays unplaced) pairs them and snapshots only what it placed.
-///
-/// Sabotage: ignore `placed_prefix` in `snapshot` and the twin appears.
 #[test]
 fn a_placed_prefix_leaves_the_rest_unplaced() {
     let mut tree = tree(2);
@@ -218,12 +183,6 @@ fn a_placed_prefix_leaves_the_rest_unplaced() {
     assert_eq!(Node::snapshot(&tree).children().len(), 1);
 }
 
-/// A bounded `Length::min` below an incoming minimum keeps the incoming
-/// one, so a floor (`min_height`) holds over a child with its own smaller
-/// minimum. Upstream #579ed4d37 replaces the incoming minimum.
-///
-/// Sabotage: drop the `.max(self.min.height)` in `Limits::height` and the
-/// floor is lost.
 #[test]
 fn a_bounded_minimum_keeps_an_incoming_floor() {
     let floor = Limits::new(Size::new(0.0, 60.0), Size::new(100.0, 100.0));
@@ -232,11 +191,6 @@ fn a_bounded_minimum_keeps_an_incoming_floor() {
     assert_eq!(limits.min().height, 60.0);
 }
 
-/// A wrapper that lays out as one child while holding another tree (a
-/// popup) places only that child, and stays transparent.
-///
-/// Sabotage: leave `presentation` unset in `pass_through` and the popup
-/// joins the snapshot.
 #[test]
 fn a_pass_through_leaves_its_popup_unplaced() {
     let mut wrapper = tree(2);
@@ -262,12 +216,6 @@ fn a_pass_through_leaves_its_popup_unplaced() {
     );
 }
 
-/// A measured child comes back at the origin, as a fresh layout result;
-/// a parent that moves it relatively (a slide) must not add to where it
-/// placed the child last time.
-///
-/// Sabotage: return `Node::of(tree)` unmoved from `measure` and the second
-/// layout lands at twice the offset.
 #[test]
 fn a_measured_node_starts_at_the_origin() {
     struct Leaf;
@@ -277,8 +225,6 @@ fn a_measured_node_starts_at_the_origin() {
             Size::new(Length::Fixed(10.0), Length::Fixed(10.0))
         }
 
-        // Like upstream widgets: sets its size, leaves its translation to
-        // the parent.
         fn layout(&mut self, tree: &mut Tree, _renderer: &(), _limits: &Limits) {
             tree.size = Size::new(10.0, 10.0);
         }
@@ -302,7 +248,6 @@ fn a_measured_node_starts_at_the_origin() {
     for _ in 0..2 {
         let node =
             Measure::<(), crate::Theme, ()>::measure(&mut leaf, &mut tree, &(), &Limits::NONE);
-        // A parent that places its child relatively, then keeps the result.
         let mut placed = node.translate(Vector::new(5.0, 0.0));
         placed.move_to_mut(placed.position());
         tree.translation = Vector::new(placed.position().x, placed.position().y);
@@ -311,11 +256,6 @@ fn a_measured_node_starts_at_the_origin() {
     assert_eq!(tree.translation, Vector::new(5.0, 0.0));
 }
 
-/// A wrapper that lays out as its child reports that child's sizing to its
-/// parent, so a parent container can still declare itself over it.
-///
-/// Sabotage: skip the pass-through walk in `Node::of` and the container
-/// refuses its owned presentation.
 #[test]
 fn a_pass_through_passes_its_childs_sizing_up() {
     let mut wrapper = tree(1);
@@ -343,12 +283,6 @@ fn a_pass_through_passes_its_childs_sizing_up() {
     );
 }
 
-/// A row culls each child; a child that is a wrapper around a declared
-/// widget stays transparent, and its cull scopes that widget.
-///
-/// Sabotage: test `declares_beyond_placement` in `transparent_child` and the
-/// culled wrapper refuses the program; push the wrapper's cull unmerged and
-/// the program refuses a second scope on one owner.
 #[test]
 fn a_culled_wrapper_stays_transparent() {
     // The row culls the wrapper; the widget it covers culls itself too.
@@ -368,11 +302,6 @@ fn a_culled_wrapper_stays_transparent() {
     drop(program);
 }
 
-/// The band's allocation-free tree walks agree with the snapshot they
-/// replace: an overhanging grandchild counts, hidden slot material does not.
-///
-/// Sabotage: drop the `hidden` check in `visit`'s callers and the hidden
-/// slot's material widens the tree extent.
 #[test]
 fn tree_extents_agree_with_the_snapshot() {
     use crate::layout::priority_band::{

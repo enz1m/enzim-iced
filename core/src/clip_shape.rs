@@ -1,12 +1,7 @@
 // Modified by enzUI contributors. See FORK.md.
-//! enzICED: the rounded clips around the widget being visited.
+//! Rounded clip shapes inherited by the widget currently handling an event.
 //!
-//! A widget that masks its children to a rounded rectangle (a window drawn
-//! with rounded corners, a rounded pane) publishes that shape while its
-//! children handle events. A child that reaches into a corner of its own
-//! accord, like a scrollbar rail running along a pane's edge, measures the
-//! shapes around it there and keeps clear of their arcs instead of being cut
-//! by them.
+//! Descendants can use these shapes to position controls clear of clipped corners.
 
 use crate::Rectangle;
 use crate::border::Radius;
@@ -35,11 +30,9 @@ pub fn within<R>(bounds: Rectangle, radius: Radius, visit: impl FnOnce() -> R) -
 /// How far the gap between a rail and an arc it would touch is kept.
 const GAP: f32 = 2.0;
 
-/// How far the two ends of a straight rail must move in to clear the corners
-/// of every shape around it: a vertical rail spans `cross` horizontally and
-/// runs over `along` vertically; a horizontal one the other way round.
-/// Returns the leading and trailing distances, each zero when the end is
-/// clear.
+/// Returns how far to inset the rail's leading and trailing ends to clear
+/// ancestor corners. For a vertical rail, `cross` is horizontal and `along`
+/// is vertical. Clear ends return zero.
 pub fn rail_ends(vertical: bool, cross: (f32, f32), along: (f32, f32)) -> (f32, f32) {
     SHAPES.with(|shapes| {
         shapes
@@ -118,11 +111,6 @@ mod tests {
         Rectangle::new(crate::Point::ORIGIN, crate::Size::new(600.0, 500.0))
     }
 
-    /// A rail along a rounded edge moves in at both ends until it clears the
-    /// arcs; one away from the corners, or under square ones, does not.
-    ///
-    /// Sabotage: return `(0.0, 0.0)` from `ends_within`. The rail by the
-    /// rounded edge keeps its ends.
     #[test]
     fn a_rail_by_a_rounded_edge_clears_its_corners() {
         let rounded = Radius::from(14.0);

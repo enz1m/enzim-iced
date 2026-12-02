@@ -1,14 +1,8 @@
 // Modified by enzUI contributors. See FORK.md.
-//! Input preferences the desktop sets for every toolkit (enzICED).
+//! Process-wide desktop input and text-rendering preferences.
 //!
-//! Double-click time and distance, drag threshold, caret blinking, caret
-//! width, and glyph hinting and antialiasing are user settings on Linux
-//! desktops (GNOME's
-//! `org.gnome.desktop.peripherals.mouse` and `org.gnome.desktop.interface`,
-//! KDE's `kdeglobals`). One process-wide [`Preferences`] holds them; widgets
-//! read [`get`] when they need a value, and the application (in enzUI, its
-//! desktop-settings reader) calls [`set`] when the desktop reports one.
-//! [`scoped`] overrides them on one thread, for tests.
+//! Widgets read [`get`], desktop integration updates them with [`set`], and
+//! tests can use [`scoped`] for a thread-local override.
 
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicU8, Ordering};

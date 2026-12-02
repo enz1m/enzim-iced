@@ -484,11 +484,8 @@ impl Part {
     }
 }
 
-/// A `Shrink` row resolves to the intrinsic extent of its children, which
-/// compresses a fill child to nothing: a fill-width search in a trailing
-/// cluster measured zero. A row holding a max-bounded fill child therefore
-/// fills up to the sum of its children's caps, as a sized row would.
-/// Unbounded fill children keep the shrink behaviour.
+// A Shrink row containing bounded Fill children uses their caps to avoid
+// measuring them at zero width.
 fn enclosed_width(
     width: Length,
     gap: f32,
@@ -620,8 +617,7 @@ pub fn try_resolve<E>(
             policy.variants[index].is_some_and(|variants| variants.owns_residual)
         });
     let show_collector = !plan.overflow.is_empty() || policy.collector_always;
-    // The gap separates surviving inline commands from the collector; a
-    // collector alone has nothing to keep apart (enzUI-ICED #3658).
+    // A standalone collector needs no separating gap.
     let cluster_gap = if slots.is_empty() { 0.0 } else { policy.gap };
     let inline = Part::Row {
         width: if policy.placement == CollectorPlacement::TrailingCluster && owns_residual {

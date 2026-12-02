@@ -122,11 +122,6 @@ impl Media {
 mod tests {
     use super::*;
 
-    /// An image whose file is still decoding measures as zero. Its drawing
-    /// bounds are empty and finite, so a scene that shows it stays valid.
-    ///
-    /// Sabotage: drop the unresolved guard -- `Contain` divides zero by zero
-    /// and the bounds are `NaN`.
     #[test]
     fn an_image_still_loading_draws_nothing_at_finite_bounds() {
         let media = Media {

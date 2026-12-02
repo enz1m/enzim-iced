@@ -20,13 +20,8 @@ pub fn resolve<E>(
         sizing.height,
         padding,
         |limits| {
-            // Upstream #3472: the scroll axes keep the viewport as a maximum
-            // *hint* and are marked infinite, so the content may exceed it.
-            // enzICED: fluid content is also compressed along them, as before
-            // the merge: a `Fill` child on a scroll axis hugs its intrinsic
-            // extent. Upstream inherits compression instead, which grows a
-            // `Fill` child to at least the viewport, and to infinity wherever
-            // a wrapper rebuilds its limits from `Limits::max()`.
+            // Scroll axes keep the viewport as a hint and compress Fill to its
+            // intrinsic extent so wrappers can measure under unbounded limits.
             let child = Limits::with_flags(
                 limits.min,
                 limits.max,
@@ -109,11 +104,8 @@ pub struct Input {
     pub scale: f32,
 }
 impl Config {
-    /// Resolves the content translation against current allocations.
-    ///
-    /// It is fractional in logical pixels, like upstream's smooth-scrolling
-    /// `scrollable`. Paint quantizes it to physical pixels
-    /// ([`paint_translation`](Self::paint_translation)).
+    /// Resolves fractional logical-pixel translation for the current allocation.
+    /// See [`Self::paint_translation`] for physical-pixel quantization.
     pub fn translation(self, input: Input, viewport: Size, content: Size) -> crate::Vector {
         crate::Vector::new(
             self.horizontal.map_or(0.0, |bar| {

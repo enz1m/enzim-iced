@@ -113,10 +113,7 @@ impl Builder {
         }
         if layout.node.transparent_child().is_some() {
             let index = self.node(layout.child(0), native, root, depth + 1)?;
-            // A wrapper's drawing cull scopes the child it covers, as it did
-            // when the wrapper's node was that child's.
-            // Culls on one widget merge into one scope, as enabling a second
-            // cull on a node always did.
+            // Merge wrapper and child culls into the child's single retained scope.
             if let Some((id, clip)) = layout.node.drawing_cull {
                 let owner = self.nodes[index].id;
                 match self.culling.iter_mut().find(|cull| cull.owner == owner) {

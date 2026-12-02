@@ -46,8 +46,7 @@ impl Layout {
         }
     }
 
-    /// Creates a [`Layout`] at the position and with the size of `node`,
-    /// e.g. one returned by [`Measure::measure`] (enzICED).
+    /// Creates a layout from the node's position and size.
     pub fn of(node: &Node) -> Self {
         Self::new(node.size()).move_to(node.position())
     }
@@ -112,11 +111,7 @@ impl Layout {
         }
     }
 
-    /// Returns the layouts of the given children, without their trees (enzICED).
-    ///
-    /// The iterator is a plain borrow of `children`, so it ends where it is
-    /// last used: `layout.children(&tree.children).next()` can precede a
-    /// `&mut tree.children[0]` in the same statement.
+    /// Iterates child layouts with a borrow tied to the child slice.
     pub fn children(self, children: &[widget::Tree]) -> Children<'_> {
         Children {
             parent: self,
@@ -124,21 +119,16 @@ impl Layout {
         }
     }
 
-    /// Returns the [`Layout`] of the child at the given index (enzICED).
-    ///
-    /// This can be useful if you ever need to access children out of order
-    /// for layering purposes.
+    /// Returns the layout at `index`, including for out-of-order drawing.
     ///
     /// # Panics
-    /// Panics if index is out of bounds.
+    ///
+    /// Panics if `index` is out of bounds.
     pub fn child(self, children: &[widget::Tree], index: usize) -> Self {
         self.child_of(&children[index])
     }
 
-    /// The synthetic parts a leaf widget laid out below itself (an input's
-    /// text and caret), placed at this layout (enzICED).
-    ///
-    /// A widget that declared nothing has no parts.
+    /// Returns the parts laid out by a leaf widget, positioned relative to this layout.
     pub fn synthetic(self, tree: &widget::Tree) -> Placed<'_> {
         Placed::new(self.position, tree.presentation().unwrap_or(&node::EMPTY))
     }
@@ -190,10 +180,8 @@ impl Layout {
         sample.project_layout(&Node::snapshot(tree))
     }
 
-    /// Lowers built-in text, flex, and aligned-container allocations into an owned width-responsive program.
-    ///
-    /// The existing track channel supplies the current maximum width. Unsupported descendants
-    /// refuse the whole program; container rules are not inferred from photographed geometry.
+    /// Builds a width-responsive program from built-in text, flex, and aligned containers.
+    /// Returns an error if any descendant does not support retained layout.
     pub fn presentation_program(
         self,
         tree: &widget::Tree,
@@ -208,9 +196,8 @@ impl Layout {
         presentation::lower(Placed::new(self.position, &node), driver, channel, clip)
     }
 
-    /// Lowers the complete supplied layout with scalar docked progress, not a root pixel width.
-    ///
-    /// Opaque descendants fail the entire lowering; none are inferred to be width-independent.
+    /// Builds a retained layout program driven by docked progress.
+    /// Returns an error if any descendant does not support retained layout.
     pub fn docked_presentation(
         self,
         tree: &widget::Tree,

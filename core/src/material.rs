@@ -1,41 +1,15 @@
 // Modified by enzUI contributors. See FORK.md.
-//! The renderer-facing description of a sampled-backdrop material
-//! (enzUI-ICED #2950).
+//! Backdrop material and renderer support.
 //!
-//! A material is a region whose colour is derived from the content painted
-//! *under* it: blurred, refracted at its bevel, tinted and contrast-protected.
-//! No widget can express that, because a widget cannot read the frame it is
-//! painting into; only a backend that owns the render target can resolve the
-//! content so far into something sampleable.
-//!
-//! This module carries the part both sides must agree on:
-//!
-//! - [`Material`], the validated parameters of one region, in **logical**
-//!   pixels;
-//! - [`Support`], what the active backend can actually do, so a caller can
-//!   paint an honest opaque fallback instead of a hole;
-//! - the optics ([`Material::displacement_at`], [`Material::sample_padding`])
-//!   that decide how far outside a region the backend must sample;
-//! - [`Uniform`], the exact block the composite shader reads.
-//!
-//! The renderer entry points are
-//! [`Renderer::material_support`](crate::Renderer::material_support) and
-//! [`Renderer::start_layer_material`](crate::Renderer::start_layer_material).
-//!
-//! # Units
-//!
-//! Every length here is a logical pixel, like the rest of the widget layer.
-//! [`Uniform::new`] applies the scale factor once, where the backend converts
-//! to its physical target.
+//! [`Material`] describes a region in logical pixels that filters the content
+//! underneath it. Query [`Renderer::material_support`](crate::Renderer::material_support)
+//! before using [`Renderer::start_layer_material`](crate::Renderer::start_layer_material).
+//! Unsupported backends need an opaque fallback. [`Uniform::new`] scales
+//! the parameters to physical pixels for the composite shader.
 
 use crate::{Color, Point, Rectangle, Size};
 
-/// What the active backend can do with a [`Material`].
-///
-/// A caller must ask before it decides what to paint: an optical material
-/// paints nothing of its own behind its content, while an unsupported one has
-/// to paint an opaque panel. Guessing either way is what produces a hole or a
-/// fake blur.
+/// The active backend's backdrop-filtering support and blur limit.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Support {
     /// The backend cannot sample the backdrop: unsupported target format,
@@ -65,11 +39,7 @@ impl Support {
     }
 }
 
-/// One material region's parameters, in logical pixels.
-///
-/// The caller owns the semantics — which named style produced these numbers,
-/// and whether the platform allows a material at all. The backend owns only
-/// what they mean optically.
+/// Backdrop filtering and tint parameters for one region, in logical pixels.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Material {
     /// Corner radii of the region, clockwise from the top left.
@@ -136,10 +106,7 @@ impl Material {
         self.refraction > 0.0 && self.index_of_refraction > 1.0 && self.optical_depth > 0.0
     }
 
-    /// The same material with its blur clamped to what `support` will spend.
-    ///
-    /// An unsupported backend returns `None`: there is nothing to clamp to,
-    /// and the caller must paint its opaque fallback.
+    /// Clamps blur to the renderer's limit, returning `None` if unsupported.
     pub fn within(self, support: Support) -> Option<Self> {
         let max_blur_sigma = support.max_blur_sigma()?;
 
@@ -169,14 +136,7 @@ impl Material {
             .clamp(0.0, Self::short_half(size))
     }
 
-    /// The bevel width actually used for a region of `size`, in logical
-    /// pixels.
-    ///
-    /// This is the radius of the glass's rounded edge (see [`rim_height`]),
-    /// capped at the shape's short half: a pill is rounded all the way across
-    /// and flat exactly at its centre line, so the slopes from opposite edges
-    /// never meet head on there. A large panel has a flat top beyond it. The
-    /// shader's twin must agree.
+    /// Bevel width in logical pixels, capped at half the shorter side.
     pub fn effective_bevel_width(&self, size: Size) -> f32 {
         let short_half = Self::short_half(size);
 
@@ -198,13 +158,8 @@ impl Material {
         self.optical_depth.max(0.0)
     }
 
-    /// How far, in logical pixels, the fragment `inside` logical pixels in
-    /// from the silhouette samples **inward** of itself.
-    ///
-    /// The rim's slope ([`rim_slope`]) times the refraction gain, the index's
-    /// `1 - 1 / index` and the optical depth. Steepest at the very edge,
-    /// falling to zero on the flat top. Zero whenever gain, depth or index
-    /// removes refraction. The shader's twin must agree.
+    /// Inward displacement in logical pixels at distance `inside` from the silhouette.
+    /// Refraction is zero across the flat top or when optical depth or gain is zero.
     pub fn displacement_at(&self, size: Size, inside: f32) -> f32 {
         let rim = self.effective_bevel_width(size);
 
@@ -246,12 +201,8 @@ impl Material {
         bend + pull + fringe
     }
 
-    /// Padding, in logical pixels, the sampled source must carry beyond the
-    /// region.
-    ///
-    /// Covers three sigma of whichever filter reaches furthest, the grazing
-    /// displacement, and one pixel of bilinear support. A source clipped to
-    /// the region's own rectangle would pull its edge colour inward instead.
+    /// Padding in logical pixels for blur, displacement, and bilinear sampling.
+    /// Include it so the source edge does not bleed into the material.
     pub fn sample_padding(&self, size: Size) -> f32 {
         let diffusion_sigma = if self.color_diffusion > 0.0 {
             self.color_reach
@@ -306,12 +257,9 @@ pub const CENTRE_PULL: f32 = 4.0;
 /// library's `chromAberration × 36`).
 pub const CHROMA_PER_DISPERSION: f32 = 36.0;
 
-/// The uniform block the material composite shader reads, in **physical**
-/// pixels.
+/// Composite shader parameters in physical pixels.
 ///
-/// Sixteen-byte aligned and laid out as eight `vec4<f32>`, mirroring `struct
-/// Material` in `iced_wgpu`'s `shader/material.wgsl`. The two are one
-/// contract and change together.
+/// Layout must match the eight 16-byte-aligned vectors in shader/material.wgsl.
 #[repr(C, align(16))]
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Uniform {
@@ -341,15 +289,10 @@ impl Uniform {
     /// The block's size in bytes.
     pub const SIZE: u64 = 128;
 
-    /// Builds the block for one region.
+    /// Builds composite parameters for one region.
     ///
-    /// `region` and `target` are in logical pixels and are scaled here;
-    /// `source_origin` is already in physical pixels, because the backend owns
-    /// where it put the sampled source. `fallback` asks the composite to fill
-    /// the region's silhouette with [`Material::tint`]'s colour at full
-    /// opacity — independent of that colour's own alpha — which is how a
-    /// backend that could not resolve a source still paints a panel instead of
-    /// a hole.
+    /// `region` and `target` use logical pixels. `source_origin` uses physical
+    /// pixels. With `fallback`, the tint is drawn at full opacity.
     pub fn new(
         material: &Material,
         region: Rectangle,

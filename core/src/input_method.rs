@@ -263,7 +263,6 @@ impl Surrounding {
 mod surrounding_tests {
     use super::Surrounding;
 
-    // Sabotage: cut `start` without moving it to a character boundary.
     #[test]
     fn surrounding_text_keeps_the_cursor_within_the_platform_limit() {
         let short = Surrounding::around("héllo", 3, 1);
