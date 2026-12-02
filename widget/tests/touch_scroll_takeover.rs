@@ -237,3 +237,82 @@ fn a_nested_scrollable_scrolls_before_its_parent() {
         "{messages:?}"
     );
 }
+
+#[test]
+fn a_second_finger_cannot_move_or_release_the_active_scroll() {
+    let mut host = Host::new(rows());
+    let at = Point::new(100.0, 150.0);
+    host.press(at);
+    let at = host.drag(at, (0.0, -4.0), 10);
+    let before = last_offset(&host.messages(), false).expect("the page scrolled");
+
+    for event in [
+        touch::Event::FingerPressed {
+            id: touch::Finger(2),
+            position: Point::new(100.0, 30.0),
+        },
+        touch::Event::FingerMoved {
+            id: touch::Finger(2),
+            position: Point::new(100.0, 15.0),
+        },
+        touch::Event::FingerLifted {
+            id: touch::Finger(2),
+            position: Point::new(100.0, 15.0),
+        },
+    ] {
+        let position = match event {
+            touch::Event::FingerPressed { position, .. }
+            | touch::Event::FingerMoved { position, .. }
+            | touch::Event::FingerLifted { position, .. } => position,
+            _ => unreachable!(),
+        };
+        host.send(Event::Touch(event), Some(position));
+    }
+    assert_eq!(last_offset(&host.messages(), false), None);
+    let _ = host.drag(at, (0.0, -4.0), 1);
+    assert_eq!(last_offset(&host.messages(), false), Some(before + 4.0));
+}
+
+#[test]
+fn a_cancelled_scroll_loses_the_finger_once_and_allows_the_next_scroll() {
+    let mut host = Host::new(rows());
+    let start = Point::new(100.0, 150.0);
+    host.press(start);
+    let at = host.drag(start, (0.0, -4.0), 10);
+    host.send(
+        Event::Touch(touch::Event::FingerLost {
+            id: touch::Finger(1),
+            position: at,
+        }),
+        None,
+    );
+    let messages = host.messages();
+    assert_eq!(messages.iter().filter(|m| **m == Message::Lost).count(), 1);
+    let before = last_offset(&messages, false).expect("the page scrolled");
+
+    host.press(start);
+    let _ = host.drag(start, (0.0, -4.0), 10);
+    assert!(last_offset(&host.messages(), false).is_some_and(|offset| offset > before));
+}
+
+#[test]
+fn mouse_wheel_and_touchpad_deltas_scroll_without_a_touch() {
+    for delta in [
+        mouse::ScrollDelta::Lines { x: 0.0, y: -1.0 },
+        mouse::ScrollDelta::Pixels { x: 0.0, y: -15.0 },
+    ] {
+        let mut host = Host::new(
+            scrollable(column![grabby(3000.0)])
+                .on_scroll(report(false))
+                .smooth_scroll(false)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into(),
+        );
+        host.send(
+            Event::Mouse(mouse::Event::WheelScrolled { delta }),
+            Some(Point::new(100.0, 100.0)),
+        );
+        assert!(last_offset(&host.messages(), false).is_some_and(|offset| offset > 0.0));
+    }
+}

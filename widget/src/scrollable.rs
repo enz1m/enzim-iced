@@ -984,7 +984,36 @@ where
             state.settle();
         }
         let bounds = layout.bounds();
+        let touch = match event {
+            Event::Touch(
+                touch::Event::FingerPressed { id, position }
+                | touch::Event::FingerMoved { id, position }
+                | touch::Event::FingerLifted { id, position }
+                | touch::Event::FingerLost { id, position },
+            ) => Some((*id, *position)),
+            _ => None,
+        };
+        let cursor = match (touch, cursor) {
+            (Some((_, point)), mouse::Cursor::Available(_)) => mouse::Cursor::Available(point),
+            _ => cursor,
+        };
         let cursor_over_scrollable = cursor.position_over(bounds);
+        let visible = bounds.intersection(viewport).unwrap_or_default();
+
+        if let Event::Touch(touch::Event::FingerPressed { id, position }) = event
+            && state.touch_origin.is_none()
+            && cursor.position().is_some()
+            && visible.contains(*position)
+        {
+            state.touch_scroll_travel = 0.0;
+            state.touch_cancelled = false;
+            state.touch_origin = Some((*id, *position));
+            state.touch_past_slop = false;
+            state.touch_content_owns = false;
+        }
+        let tracked_touch =
+            touch.is_some_and(|(id, _)| state.touch_origin.is_some_and(|(finger, _)| finger == id));
+        let pointer_event = touch.is_none() || tracked_touch;
 
         let child = layout.children(&tree.children).next().unwrap();
         let content = child.size();
@@ -1015,6 +1044,7 @@ where
             direction,
             smooth_scroll,
             self.click_to_scroll,
+            pointer_event,
         );
 
         if let Some(scroll) = interact.scroll
@@ -1033,6 +1063,9 @@ where
 
         if interact.capture {
             shell.capture_event();
+            if tracked_touch {
+                shell.keep_touch();
+            }
         }
 
         if interact.invalidate_layout {
@@ -1050,28 +1083,13 @@ where
             if let Some(Content { cursor }) = interact.content {
                 let had_input_method = shell.input_method().is_enabled();
 
-                let viewport =
-                    bounds.intersection(viewport).unwrap_or_default() + state.last_translation;
+                let viewport = visible + state.last_translation;
 
-                if let Event::Touch(touch::Event::FingerPressed { position, .. }) = event {
-                    state.touch_scroll_travel = 0.0;
-                    state.touch_cancelled = false;
-                    state.touch_origin = Some(*position);
-                    state.touch_past_slop = false;
-                    state.touch_content_owns = false;
-                }
-                // Past the tap slop the touch belongs to the scroll: the content receives one
-                // FingerLost and nothing more of it.
-                let scrolling = state.touch_scroll_travel > TOUCH_TAP_SLOP || state.touch_past_slop;
-                let swallow = (matches!(
-                    event,
-                    Event::Touch(
-                        touch::Event::FingerMoved { .. }
-                            | touch::Event::FingerLifted { .. }
-                            | touch::Event::FingerLost { .. }
-                    )
-                ) && scrolling
-                    && state.touch_cancelled);
+                let scrolling = tracked_touch
+                    && (state.touch_scroll_travel > TOUCH_TAP_SLOP || state.touch_past_slop);
+                let swallow = scrolling
+                    && state.touch_cancelled
+                    && !matches!(event, Event::Touch(touch::Event::FingerPressed { .. }));
                 let touch_position = match event {
                     Event::Touch(touch::Event::FingerMoved { position, .. }) => Some(*position),
                     _ => None,
@@ -1084,7 +1102,7 @@ where
                             // Translated, a press outside the viewport would land on content
                             // scrolled out of view; the content still sees a press so focus moves.
                             touch::Event::FingerPressed { id, position }
-                                if !bounds.contains(position) =>
+                                if !visible.contains(position) =>
                             {
                                 touch::Event::FingerPressed {
                                     id,
@@ -1163,7 +1181,8 @@ where
                 // first heads across that axis stays with the content (a slider being
                 // dragged), and so does a move a nested scrollable consumed.
                 if let Event::Touch(touch::Event::FingerMoved { .. }) = event
-                    && let Some(origin) = state.touch_origin
+                    && tracked_touch
+                    && let Some((_, origin)) = state.touch_origin
                     && let Some(at) = touch_position
                     && !state.touch_past_slop
                     && !state.touch_content_owns
@@ -1204,18 +1223,22 @@ where
                 }
             }
 
-            let update = state.update(
-                event,
-                bounds,
-                content,
-                cursor,
-                cursor_over_scrollable,
-                mouse_over_scrollbar,
-                direction,
-                smooth_scroll,
-                self.auto_scroll,
-                shell.is_event_captured() && !stolen,
-            );
+            let update = if pointer_event {
+                state.update(
+                    event,
+                    bounds,
+                    content,
+                    cursor,
+                    cursor_over_scrollable,
+                    mouse_over_scrollbar,
+                    direction,
+                    smooth_scroll,
+                    self.auto_scroll,
+                    shell.is_event_captured() && !stolen,
+                )
+            } else {
+                Update::default()
+            };
 
             if let Some(scroll) = update.scroll
                 && let Some(on_scroll) = &self.on_scroll
@@ -1861,7 +1884,7 @@ struct State {
     touch_cancelled: bool,
     /// Where the current touch landed, and whether it has since travelled past
     /// the tap slop along the scroll axis.
-    touch_origin: Option<Point>,
+    touch_origin: Option<(touch::Finger, Point)>,
     touch_past_slop: bool,
     /// The content captured the current touch and keeps it.
     touch_content_owns: bool,
@@ -3525,6 +3548,7 @@ impl State {
         direction: Direction,
         smooth_scroll: bool,
         click_to_scroll: bool,
+        pointer_event: bool,
     ) -> Interact {
         let mut interact = Interact::default();
 
@@ -3696,7 +3720,8 @@ impl State {
 
         // A held rail: track the pointer for the autoscroll's pause and stop
         // conditions; a moved pointer re-evaluates them, waking the animation
-        if let Interaction::RailHeld(mut rail) = self.interaction
+        if pointer_event
+            && let Interaction::RailHeld(mut rail) = self.interaction
             && let Some(position) = rail_moved(event, cursor, rail.pointer)
         {
             rail.pointer = position;
@@ -3709,7 +3734,9 @@ impl State {
         if let Some((axis, scroller_grabbed_at)) = self.interaction.scroller_grabbed() {
             match event {
                 Event::Mouse(mouse::Event::CursorMoved { .. })
-                | Event::Touch(touch::Event::FingerMoved { .. }) => {
+                | Event::Touch(touch::Event::FingerMoved { .. })
+                    if pointer_event =>
+                {
                     if let Some(scrollbar) = scrollbars.scrollbar(axis) {
                         let Some(cursor_position) = cursor.observe().position() else {
                             interact.stop = true;
@@ -3739,7 +3766,9 @@ impl State {
             // when `click_to_scroll` is enabled), or presses the rail
             match event {
                 Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
-                | Event::Touch(touch::Event::FingerPressed { .. }) => {
+                | Event::Touch(touch::Event::FingerPressed { .. })
+                    if pointer_event =>
+                {
                     let Some(cursor_position) = cursor.position() else {
                         interact.stop = true;
                         return interact;
@@ -3874,6 +3903,9 @@ impl State {
             }
             if matches!(event, Event::Touch(_)) {
                 self.touch = None;
+                self.touch_origin = None;
+            } else if matches!(self.interaction, Interaction::TouchScrolling(_)) {
+                return update;
             }
             self.interaction = Interaction::None;
             return update;
@@ -3983,7 +4015,6 @@ impl State {
             {
                 match event {
                     touch::Event::FingerPressed { .. } => {
-                        self.touch_scroll_travel = 0.0;
                         let Some(position) = cursor_over_scrollable else {
                             return update;
                         };
