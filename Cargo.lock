@@ -1136,7 +1136,7 @@ dependencies = [
 [[package]]
 name = "cosmic-text"
 version = "0.19.0"
-source = "git+https://github.com/enz1m/enzim-cosmic-text.git?rev=6643670aa62e85c9a4a1a6fcb0424b36e2285ee5#6643670aa62e85c9a4a1a6fcb0424b36e2285ee5"
+source = "git+https://github.com/enz1m/enzim-cosmic-text.git?rev=bdf3ee737f76f5c2c32782dc2760fdfcb1e251b6#bdf3ee737f76f5c2c32782dc2760fdfcb1e251b6"
 dependencies = [
  "bitflags 2.13.1",
  "fontconfig-parser",
@@ -1265,7 +1265,7 @@ checksum = "460fbee9c2c2f33933d720630a6a0bac33ba7053db5344fac858d4b8952d77d5"
 [[package]]
 name = "cryoglyph"
 version = "0.1.0"
-source = "git+https://github.com/enz1m/enzim-cryoglyph.git?rev=a00feff5bb6c22b34a22516159feeebbbbf44ede#a00feff5bb6c22b34a22516159feeebbbbf44ede"
+source = "git+https://github.com/enz1m/enzim-cryoglyph.git?rev=f4c03685464572b021f348a023aeade3d5ab2876#f4c03685464572b021f348a023aeade3d5ab2876"
 dependencies = [
  "cosmic-text",
  "etagere",
