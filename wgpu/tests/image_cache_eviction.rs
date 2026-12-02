@@ -324,3 +324,53 @@ fn hundred_image_working_set_returns_to_allocated_layer_baseline_after_the_grace
     assert_eq!(settled.atlas_uploads, 104);
     assert_eq!(settled.atlas_removals, 104);
 }
+
+/// A filtered in-memory SVG keeps a bounded CPU copy of its raster, so a
+/// return after its atlas entry expired uploads the same pixels without
+/// parsing or rasterizing again. The copy is released after a longer absence.
+#[test]
+fn filtered_svg_raster_returns_after_atlas_eviction_until_its_longer_grace() {
+    const FILTERED: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><defs><filter id="soft"><feGaussianBlur stdDeviation="4"/></filter></defs><rect x="12" y="12" width="40" height="40" fill="#c63" filter="url(#soft)"/></svg>"##;
+    let raster_bytes = u64::from(SIZE * SIZE) * 4;
+    let Some(mut renderer) = try_renderer() else {
+        eprintln!("SKIP: no wgpu adapter available in this environment");
+        return;
+    };
+    renderer.set_image_cache_policy(ImageCachePolicy::new(1, 0));
+    let svg = SvgHandle::from_memory(FILTERED.to_vec());
+    let shot = |renderer: &mut Renderer, show: bool| {
+        reset(renderer);
+        if show {
+            draw_svg(renderer, &svg);
+        }
+        <Renderer as Headless>::screenshot(renderer, Size::new(SIZE, SIZE), 1.0, Color::BLACK)
+    };
+
+    let first = shot(&mut renderer, true);
+    for _ in 0..3 {
+        let _ = shot(&mut renderer, false);
+    }
+    let away = renderer.image_cache_statistics();
+    assert_eq!(away.svg_entries, 0, "the parsed tree should be evicted");
+    assert_eq!(
+        away.svg_raster_entries, 0,
+        "the atlas raster should be evicted"
+    );
+    assert_eq!(away.svg_bytes, raster_bytes, "the CPU copy should remain");
+
+    let returned = shot(&mut renderer, true);
+    let statistics = renderer.image_cache_statistics();
+    assert_eq!(returned, first);
+    assert_eq!(statistics.svg_raster_entries, 1);
+    assert_eq!(statistics.svg_entries, 0, "the SVG was parsed again");
+
+    for _ in 0..16 {
+        let _ = shot(&mut renderer, false);
+    }
+    let released = renderer.image_cache_statistics();
+    assert_eq!(released.svg_raster_entries, 0);
+    assert_eq!(released.svg_bytes, 0, "the CPU copy outlived its grace");
+
+    assert_eq!(shot(&mut renderer, true), first);
+    assert_eq!(renderer.image_cache_statistics().svg_entries, 1);
+}

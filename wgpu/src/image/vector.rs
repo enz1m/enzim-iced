@@ -8,6 +8,7 @@ use crate::image::cache::{ImageCachePolicy, ImageCacheStatistics};
 use resvg::tiny_skia;
 use resvg::usvg;
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::collections::VecDeque;
 use std::fs;
 use std::panic;
 use std::sync::Arc;
@@ -40,6 +41,9 @@ pub struct Cache {
     svgs: FxHashMap<u64, Svg>,
     svg_bytes: FxHashMap<u64, u64>,
     rasterized: FxHashMap<(u64, u32, u32, ColorFilter), atlas::Entry>,
+    /// CPU copies of filtered in-memory SVG rasters in upload order, with the
+    /// frame that last drew each one.
+    filtered_rasters: VecDeque<(RasterKey, Vec<u8>, u64)>,
     svg_last_used: FxHashMap<u64, u64>,
     rasterized_last_used: FxHashMap<(u64, u32, u32, ColorFilter), u64>,
     /// Rasters of SVGs the render lane cannot rasterize itself, by size and
@@ -55,6 +59,12 @@ pub struct Cache {
 }
 
 type ColorFilter = Option<[u8; 4]>;
+type RasterKey = (u64, u32, u32, ColorFilter);
+
+const FILTER_CACHE_BYTES: usize = 4 * 1024 * 1024;
+const FILTER_CACHE_ENTRIES: usize = 8;
+/// CPU copies outlive their atlas entries by this multiple of the grace period.
+const FILTER_CACHE_GRACE_FACTOR: u64 = 8;
 
 impl Cache {
     pub(crate) fn identity(&self, handle: &svg::Handle) -> Option<usize> {
@@ -89,6 +99,7 @@ impl Cache {
             }
             let _ = self.rasterized_last_used.remove(&key);
         }
+        self.filtered_rasters.retain(|(key, _, _)| key.0 != id);
         let _ = self.svgs.insert(id, Svg::Loaded(source.tree.clone()));
         let _ = self.svg_bytes.insert(id, source.encoded_bytes);
     }
@@ -155,6 +166,7 @@ impl Cache {
         if self.rasterized.contains_key(&key) {
             let _ = self.rasterized_last_used.insert(key, self.frame);
         }
+        self.touch_filtered_raster(&key);
         #[cfg(feature = "image")]
         if let Some((_, used)) = self.frozen.get_mut(&key) {
             *used = self.frame;
@@ -176,7 +188,9 @@ impl Cache {
 
         let color = color.map(Color::into_rgba8);
         let key = (id, size.width, size.height, color);
-        let _ = self.svg_last_used.insert(id, self.frame);
+        if self.svgs.contains_key(&id) {
+            let _ = self.svg_last_used.insert(id, self.frame);
+        }
         let _ = self.rasterized_last_used.insert(key, self.frame);
 
         // TODO: Optimize!
@@ -184,25 +198,71 @@ impl Cache {
         // as heck. A GPU rasterizer like `pathfinder` may perform better.
         // It would be cool to be able to smooth resize the `svg` example.
         if self.rasterized.contains_key(&key) {
+            self.touch_filtered_raster(&key);
             return self.rasterized.get(&key);
         }
 
-        match self.load(handle) {
-            Svg::Loaded(tree) => {
-                let rgba = rasterize(handle, tree, size, color)?;
+        // Keep expensive embedded filters in CPU memory across atlas eviction.
+        let cached = self
+            .filtered_rasters
+            .iter()
+            .position(|(stored, _, _)| *stored == key)
+            .and_then(|index| self.filtered_rasters.remove(index));
+        let (rgba, retain) = if let Some((_, rgba, _)) = cached {
+            (rgba, true)
+        } else {
+            let Svg::Loaded(tree) = self.load(handle) else {
+                return None;
+            };
+            let rgba = rasterize(handle, tree, size, color)?;
+            let retain = matches!(handle.data(), svg::Data::Bytes(_))
+                && rgba.len() <= FILTER_CACHE_BYTES
+                && !tree.filters().is_empty();
+            (rgba, retain)
+        };
 
-                let allocation =
-                    atlas.upload(device, encoder, belt, size.width, size.height, &rgba)?;
-
-                log::debug!("allocating {id} {}x{}", size.width, size.height);
-
-                let _ = self.rasterized.insert(key, allocation);
-                self.uploads = self.uploads.saturating_add(1);
-
-                self.rasterized.get(&key)
-            }
-            Svg::NotFound => None,
+        let allocation = atlas.upload(device, encoder, belt, size.width, size.height, &rgba);
+        if retain {
+            self.retain_filtered_raster(key, rgba);
         }
+        let allocation = allocation?;
+
+        log::debug!("allocating {id} {}x{}", size.width, size.height);
+
+        let _ = self.rasterized.insert(key, allocation);
+        self.uploads = self.uploads.saturating_add(1);
+
+        self.rasterized.get(&key)
+    }
+
+    fn touch_filtered_raster(&mut self, key: &RasterKey) {
+        let frame = self.frame;
+        if let Some((_, _, used)) = self
+            .filtered_rasters
+            .iter_mut()
+            .find(|(stored, _, _)| stored == key)
+        {
+            *used = frame;
+        }
+    }
+
+    fn retain_filtered_raster(&mut self, key: RasterKey, rgba: Vec<u8>) {
+        let bytes = rgba.len();
+        let mut retained = self
+            .filtered_rasters
+            .iter()
+            .map(|(_, raster, _)| raster.len())
+            .sum::<usize>();
+
+        while retained + bytes > FILTER_CACHE_BYTES
+            || self.filtered_rasters.len() >= FILTER_CACHE_ENTRIES
+        {
+            if let Some((_, evicted, _)) = self.filtered_rasters.pop_front() {
+                retained -= evicted.len();
+            }
+        }
+
+        self.filtered_rasters.push_back((key, rgba, self.frame));
     }
 
     /// A raster of `handle` at `size`, tinted by `color`, for a recording the
@@ -285,6 +345,12 @@ impl Cache {
             }
         }
 
+        let filtered_grace = policy
+            .grace_frames
+            .saturating_mul(FILTER_CACHE_GRACE_FACTOR);
+        self.filtered_rasters
+            .retain(|(_, _, used)| frame.saturating_sub(*used) <= filtered_grace);
+
         for key in raster_removals {
             if let Some(entry) = self.rasterized.remove(&key) {
                 atlas.remove(&entry);
@@ -324,9 +390,17 @@ impl Cache {
             .sum::<u64>();
         let source_bytes = self.svg_bytes.values().sum::<u64>();
 
+        let filtered_bytes = self
+            .filtered_rasters
+            .iter()
+            .map(|(_, raster, _)| raster.len() as u64)
+            .sum::<u64>();
+
         statistics.svg_entries = self.svgs.len();
         statistics.svg_raster_entries = self.rasterized.len();
-        statistics.svg_bytes = source_bytes.saturating_add(raster_bytes);
+        statistics.svg_bytes = source_bytes
+            .saturating_add(raster_bytes)
+            .saturating_add(filtered_bytes);
         statistics.svg_stale_entries = self
             .svg_last_used
             .values()
