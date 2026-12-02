@@ -206,6 +206,7 @@ where
                 content_frame_at: None,
                 idle_drawn_at: None,
                 ui_pacer: crate::graphics::presentation::FramePacer::new(),
+                output_period_at: None,
                 ui_sample: None,
                 redraw_requested_at: None,
                 content_redraw: false,
@@ -238,9 +239,12 @@ where
             },
         );
 
-        self.entries
+        let window = self
+            .entries
             .get_mut(&id)
-            .expect("Get window that was just inserted")
+            .expect("Get window that was just inserted");
+        window.refresh_output_period_now(Instant::now());
+        window
     }
 
     pub fn is_empty(&self) -> bool {
@@ -429,6 +433,9 @@ where
     /// #3082), so `RedrawRequested` carries the instant the frame will be
     /// shown, not the instant the event loop woke.
     ui_pacer: crate::graphics::presentation::FramePacer,
+    /// When the output's advertised refresh was last read for the presentation
+    /// sink.
+    output_period_at: Option<Instant>,
     /// The instant the redraw in progress sampled, committed to `ui_pacer`
     /// only when its frame is presented.
     ui_sample: Option<Instant>,
@@ -775,6 +782,7 @@ where
     ///
     /// Layout and draw both see this one instant, as `RedrawRequested(at)`.
     pub fn redraw_instant(&mut self, wake: Instant) -> Instant {
+        self.refresh_output_period(wake);
         let grid = self.presentation.presentation_grid();
         let lane_cost = self
             .is_lane_running()
@@ -787,6 +795,34 @@ where
         at
     }
 
+    /// Updates the presentation sink's output refresh floor immediately.
+    pub fn refresh_output_period_now(&mut self, now: Instant) {
+        self.output_period_at = Some(now);
+        let current = self
+            .raw
+            .current_monitor()
+            .and_then(|monitor| monitor.refresh_rate_millihertz());
+        let available = self
+            .raw
+            .available_monitors()
+            .filter_map(|monitor| monitor.refresh_rate_millihertz());
+        self.presentation
+            .sink()
+            .set_output_period(output_period_for_rates(current, available));
+    }
+
+    /// Refreshes the presentation sink's output refresh floor at most once a
+    /// second.
+    fn refresh_output_period(&mut self, now: Instant) {
+        if self
+            .output_period_at
+            .is_some_and(|at| now.saturating_duration_since(at) < std::time::Duration::from_secs(1))
+        {
+            return;
+        }
+        self.refresh_output_period_now(now);
+    }
+
     /// When the UI thread should next run for content it draws while the lane
     /// presents: the next vblank on the presentation grid, or 60 Hz without
     /// one. The lane's own cadence is no measure of it: the lane
@@ -796,6 +832,7 @@ where
     /// the one after it is at least half a frame later, so neither repeated
     /// requests nor an early wake run two frames for one vblank.
     pub fn next_content_frame(&mut self, now: Instant) -> Instant {
+        self.refresh_output_period(now);
         let grid = self.presentation.presentation_grid();
         if let Some(pending) = self.content_frame_at
             && pending > now
@@ -1946,6 +1983,34 @@ fn layout_floor<S>(
     ui_frame_at.max(committed)
 }
 
+const MIN_REFRESH_RATE_MILLIHERTZ: u32 = 10_000;
+const MAX_REFRESH_RATE_MILLIHERTZ: u32 = 1_000_000;
+
+fn plausible_refresh_rate(rate: u32) -> bool {
+    (MIN_REFRESH_RATE_MILLIHERTZ..=MAX_REFRESH_RATE_MILLIHERTZ).contains(&rate)
+}
+
+/// Converts advertised output refresh rates (in millihertz) into a minimum
+/// presentation period floor, preferring the window's current monitor and
+/// falling back to the fastest plausible available monitor. Implausible rates
+/// (including wrapped negative values or sub-10 Hz modes) are ignored.
+pub(crate) fn output_period_for_rates(
+    current: Option<u32>,
+    available: impl IntoIterator<Item = u32>,
+) -> Option<std::time::Duration> {
+    let chosen = current
+        .filter(|rate| plausible_refresh_rate(*rate))
+        .or_else(|| {
+            available
+                .into_iter()
+                .filter(|rate| plausible_refresh_rate(*rate))
+                .max()
+        })?;
+    Some(std::time::Duration::from_nanos(
+        1_000_000_000_000 / u64::from(chosen),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
 
@@ -2166,5 +2231,32 @@ mod tests {
 
         retire_scene(&mut scene);
         assert_eq!(drops.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn output_period_filters_implausible_modes_and_prefers_current_monitor() {
+        // Current 60 Hz monitor wins over an unrelated 240 Hz output.
+        assert_eq!(
+            output_period_for_rates(Some(60_000), [60_000, 240_000]),
+            Some(std::time::Duration::from_nanos(16_666_666)),
+        );
+        // Without a current monitor, use the fastest plausible available output.
+        assert_eq!(
+            output_period_for_rates(None, [60_000, 240_000]),
+            Some(std::time::Duration::from_nanos(4_166_666)),
+        );
+        // Bogus 1 mHz mode and wrapped negative i32 cast to u32 are ignored.
+        assert_eq!(output_period_for_rates(Some(1), [1]), None);
+        assert_eq!(output_period_for_rates(None, [1, 0, u32::MAX]), None);
+        assert_eq!(
+            output_period_for_rates(Some(u32::MAX), [60_000, u32::MAX]),
+            Some(std::time::Duration::from_nanos(16_666_666)),
+        );
+        assert_eq!(
+            output_period_for_rates(Some(1), [1, 120_000]),
+            Some(std::time::Duration::from_nanos(8_333_333)),
+        );
+        // Empty output list keeps the measured period unconstrained.
+        assert_eq!(output_period_for_rates(None, std::iter::empty()), None);
     }
 }

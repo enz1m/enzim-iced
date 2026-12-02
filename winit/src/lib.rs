@@ -2630,6 +2630,16 @@ async fn run_instance<P>(
 
                             if matches!(
                                 window_event,
+                                winit::event::WindowEvent::Moved(_)
+                                    | winit::event::WindowEvent::Resized(_)
+                                    | winit::event::WindowEvent::ScaleFactorChanged { .. }
+                                    | winit::event::WindowEvent::Focused(true)
+                            ) {
+                                window.refresh_output_period_now(Instant::now());
+                            }
+
+                            if matches!(
+                                window_event,
                                 winit::event::WindowEvent::DecorationsChanged { .. }
                             ) && let Some(core::Event::Window(
                                 core::window::Event::DecorationsChanged(decorations),

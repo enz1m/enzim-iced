@@ -282,7 +282,19 @@ struct Inner {
     /// gone back to presenting a frame now and then keeps the period its last
     /// continuous animation showed.
     measured_period: Option<std::time::Duration>,
+    /// The advertised refresh period of the window's output (or fastest
+    /// plausible output when unknown). A compositor that presents every commit
+    /// at once reports intervals no display shows, so a measured period never
+    /// goes below it.
+    output_period: Option<std::time::Duration>,
 }
+
+/// Shortest plausible display refresh period (1000 Hz) accepted by
+/// [`PresentationSink::set_output_period`].
+pub const MIN_OUTPUT_PERIOD: std::time::Duration = std::time::Duration::from_millis(1);
+/// Longest plausible display refresh period (10 Hz) accepted by
+/// [`PresentationSink::set_output_period`].
+pub const MAX_OUTPUT_PERIOD: std::time::Duration = std::time::Duration::from_millis(100);
 
 impl Default for PresentationSink {
     fn default() -> Self {
@@ -317,6 +329,7 @@ impl PresentationSink {
                 cadence_outputs: None,
                 cadence: Vec::new(),
                 measured_period: None,
+                output_period: None,
             }),
         }
     }
@@ -592,11 +605,25 @@ impl PresentationSink {
         clock_now: std::time::Duration,
     ) -> Option<PresentationGrid> {
         let inner = self.lock();
-        let measured = inner.measured_period;
+        let measured = inner.measured_period.map(|period| {
+            inner
+                .output_period
+                .map_or(period, |floor| period.max(floor))
+        });
         inner
             .last_presented
             .as_ref()
             .and_then(|(_, stamp)| stamp.grid(now, clock_now, measured))
+    }
+
+    /// Sets the advertised refresh period floor, or `None` when no plausible
+    /// mode is advertised. Implausible periods outside
+    /// `[MIN_OUTPUT_PERIOD, MAX_OUTPUT_PERIOD]` are ignored. This only bounds
+    /// a measured period from below; an explicit refresh stated by the
+    /// compositor with each presentation is always used as given.
+    pub fn set_output_period(&self, period: Option<std::time::Duration>) {
+        self.lock().output_period =
+            period.filter(|period| (MIN_OUTPUT_PERIOD..=MAX_OUTPUT_PERIOD).contains(period));
     }
 
     /// The `wp_presentation` clock of the newest presented frame, which

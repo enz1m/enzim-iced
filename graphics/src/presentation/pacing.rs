@@ -503,6 +503,106 @@ mod tests {
         assert_eq!(grid.period, Duration::from_nanos(6_944_000));
     }
 
+    #[test]
+    fn a_measured_period_never_beats_a_plausible_advertised_refresh() {
+        use super::super::{FrameKey, FrameOwner, Outcome, PresentationSink, SubmittedFrame};
+
+        let sink = PresentationSink::new(4);
+        let mut at_ns = 100_000_000_000_u64;
+        let mut sequence = 0;
+        let mut present = |at_ns: u64, refresh_ns: u32| {
+            sequence += 1;
+            let key = FrameKey {
+                window_id: 1,
+                surface_generation: 1,
+                ownership_generation: 1,
+                scene_generation: 0,
+                submitted_sequence: sequence,
+            };
+            let frame = SubmittedFrame::new(key, Instant::now(), FrameOwner::Lane, Vec::new());
+            assert!(sink.register(frame.clone()));
+            let mut stamp = stamp(
+                at_ns / 1_000_000_000,
+                (at_ns % 1_000_000_000) as u32,
+                refresh_ns,
+            );
+            stamp.output_ids = std::sync::Arc::from([6]);
+            let _ = sink
+                .complete_exact(&frame, Outcome::Presented(stamp))
+                .unwrap();
+        };
+        for _ in 0..20 {
+            at_ns += 1_000_000;
+            present(at_ns, 0);
+        }
+        let grid = |sink: &PresentationSink, now_ns: u64| {
+            sink.grid(Instant::now(), Duration::from_nanos(now_ns))
+                .expect("a measured grid")
+                .period
+        };
+        // Unconstrained 1 ms bursts measure 1 ms.
+        assert_eq!(grid(&sink, at_ns), Duration::from_millis(1));
+        // Plausible 60 Hz output floors the 1 ms burst at 16.667 ms.
+        sink.set_output_period(Some(PERIOD));
+        assert_eq!(grid(&sink, at_ns), PERIOD);
+        // Implausible 1,000 s period (e.g. 1 mHz mode) is ignored.
+        sink.set_output_period(Some(Duration::from_secs(1000)));
+        assert_eq!(grid(&sink, at_ns), Duration::from_millis(1));
+        // Implausible sub-millisecond period (e.g. wrapped negative rate) is ignored.
+        sink.set_output_period(Some(Duration::from_micros(500)));
+        assert_eq!(grid(&sink, at_ns), Duration::from_millis(1));
+        // Zero period is ignored.
+        sink.set_output_period(Some(Duration::ZERO));
+        assert_eq!(grid(&sink, at_ns), Duration::from_millis(1));
+        // Explicit compositor refresh_ns always takes precedence over output_period.
+        sink.set_output_period(Some(PERIOD));
+        at_ns += 6_944_444;
+        present(at_ns, 6_944_444);
+        assert_eq!(grid(&sink, at_ns), Duration::from_nanos(6_944_444));
+    }
+
+    #[test]
+    fn vrr_cadence_slower_than_max_refresh_is_preserved() {
+        use super::super::{FrameKey, FrameOwner, Outcome, PresentationSink, SubmittedFrame};
+
+        let sink = PresentationSink::new(4);
+        // 120 Hz VRR display maximum -> 8.333 ms floor.
+        sink.set_output_period(Some(Duration::from_nanos(8_333_333)));
+        let mut at_ns = 200_000_000_000_u64;
+        let mut sequence = 0;
+        for step_ns in [
+            20_833_333_u64,
+            16_666_666,
+            13_888_888,
+            20_833_333,
+            13_888_888,
+        ] {
+            sequence += 1;
+            at_ns += step_ns;
+            let key = FrameKey {
+                window_id: 1,
+                surface_generation: 1,
+                ownership_generation: 1,
+                scene_generation: 0,
+                submitted_sequence: sequence,
+            };
+            let frame = SubmittedFrame::new(key, Instant::now(), FrameOwner::Lane, Vec::new());
+            assert!(sink.register(frame.clone()));
+            let mut stamp = stamp(at_ns / 1_000_000_000, (at_ns % 1_000_000_000) as u32, 0);
+            stamp.output_ids = std::sync::Arc::from([7]);
+            let _ = sink
+                .complete_exact(&frame, Outcome::Presented(stamp))
+                .unwrap();
+        }
+        // Shortest observed VRR interval (72 Hz = 13.889 ms) is slower than the
+        // 120 Hz floor, so it is preserved verbatim.
+        let period = sink
+            .grid(Instant::now(), Duration::from_nanos(at_ns))
+            .expect("a measured grid")
+            .period;
+        assert_eq!(period, Duration::from_nanos(13_888_888));
+    }
+
     /// The live #3082 finding: the first feedback of a session arrived three
     /// frames into a travel, and adopting the grid at once leaped the slide
     /// 100 px ahead in one frame. The travel keeps sampling at wake, and the
