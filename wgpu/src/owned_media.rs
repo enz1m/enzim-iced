@@ -39,6 +39,25 @@ impl Assets {
                 graphics::Image::Vector { .. } => true,
             });
         }
+        // Rasters the lane cannot draw are frozen one after another below;
+        // start the expensive ones together so they are drawn in parallel.
+        #[cfg(all(feature = "image", feature = "svg"))]
+        for image in segments
+            .iter()
+            .flat_map(|segment| &segment.layers)
+            .flat_map(|layer| &layer.images)
+        {
+            if let graphics::Image::Vector { svg, bounds, .. } = image {
+                let size = crate::nudge::round(*bounds * Transformation::scale(scale));
+                if size.width >= 1.0 && size.height >= 1.0 {
+                    cache.prefetch_frozen_vector(
+                        &svg.handle,
+                        svg.color,
+                        core::Size::new(size.width as u32, size.height as u32),
+                    );
+                }
+            }
+        }
         let mut vector_work = 0usize;
         for image in segments
             .iter_mut()

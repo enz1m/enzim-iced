@@ -563,6 +563,30 @@ impl Cache {
         self.vector.freeze(handle, color, size, &budget)
     }
 
+    /// Starts rasterizing an expensive SVG off the UI thread ahead of its
+    /// [`Self::upload_vector`].
+    #[cfg(feature = "svg")]
+    pub(crate) fn prefetch_vector(
+        &mut self,
+        handle: &core::svg::Handle,
+        color: Option<core::Color>,
+        size: Size<u32>,
+    ) {
+        self.vector.prefetch(handle, color, size);
+    }
+
+    /// Starts rasterizing an expensive SVG off the UI thread ahead of its
+    /// [`Self::frozen_vector`].
+    #[cfg(all(feature = "svg", feature = "image"))]
+    pub(crate) fn prefetch_frozen_vector(
+        &mut self,
+        handle: &core::svg::Handle,
+        color: Option<core::Color>,
+        size: Size<u32>,
+    ) {
+        self.vector.prefetch_frozen(handle, color, size);
+    }
+
     #[cfg(feature = "svg")]
     pub fn upload_vector(
         &mut self,

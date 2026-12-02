@@ -542,6 +542,21 @@ pub trait Renderer {
         None
     }
 
+    /// Starts a pre-warm scope for content that a later frame is expected to
+    /// show.
+    ///
+    /// Inside the scope nothing is painted: the renderer only starts preparing
+    /// expensive resources, such as large vector rasters, off the UI thread.
+    /// If this returns `true`, draw the content and pair the call with
+    /// [`Self::end_prewarm`]. If it returns `false`, the renderer cannot
+    /// pre-warm and the content must not be drawn.
+    fn start_prewarm(&mut self) -> bool {
+        false
+    }
+
+    /// Ends the scope opened by a successful [`Self::start_prewarm`].
+    fn end_prewarm(&mut self) {}
+
     /// Captures paint inside the given clip for later replay.
     ///
     /// If this returns `true`, pair it with [`Self::finish_recording`]. If it returns

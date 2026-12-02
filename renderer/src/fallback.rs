@@ -47,6 +47,14 @@ where
         delegate!(self, renderer, renderer.start_layer(bounds));
     }
 
+    fn start_prewarm(&mut self) -> bool {
+        delegate!(self, renderer, renderer.start_prewarm())
+    }
+
+    fn end_prewarm(&mut self) {
+        delegate!(self, renderer, renderer.end_prewarm());
+    }
+
     fn start_layer_retained(&mut self, visible: Rectangle, retained: Rectangle) {
         delegate!(
             self,

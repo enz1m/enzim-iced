@@ -569,6 +569,8 @@ pub struct Renderer {
     independent_replay: bool,
     presentation_resources_active: bool,
     media_claims: owned_media::Assets,
+    /// Depth of open pre-warm scopes; inside one nothing is painted.
+    prewarm: u32,
     native_vector_claims: std::collections::BTreeMap<u64, Option<usize>>,
     native_vector_overflow: bool,
     next_alpha_group: usize,
@@ -2082,6 +2084,7 @@ impl Renderer {
             independent_replay: false,
             presentation_resources_active: false,
             media_claims: owned_media::Assets::default(),
+            prewarm: 0,
             native_vector_claims: std::collections::BTreeMap::new(),
             native_vector_overflow: false,
             next_alpha_group: 0,
@@ -3565,6 +3568,36 @@ impl Renderer {
 
         self.window_mask = self.take_window_mask(clear_color, scale_factor);
 
+        // Vector rasters missing from the atlas are uploaded one after another
+        // below; start the expensive ones together so they are drawn in
+        // parallel by the time each is uploaded.
+        #[cfg(feature = "svg")]
+        {
+            let mut cache = self.image_cache.borrow_mut();
+            for layer in self.layers.iter() {
+                if layer.images.is_empty()
+                    || physical_bounds
+                        .intersection(&(layer.bounds * scale_factor))
+                        .and_then(nudge::snap)
+                        .is_none()
+                {
+                    continue;
+                }
+                for image in &layer.images {
+                    if let crate::image::Image::Vector { svg, bounds, .. } = image {
+                        let bounds = nudge::round(*bounds * scale_factor);
+                        if bounds.width >= 1.0 && bounds.height >= 1.0 {
+                            cache.prefetch_vector(
+                                &svg.handle,
+                                svg.color,
+                                Size::new(bounds.width as u32, bounds.height as u32),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
         // Mesh batches are numbered in the order `render` draws them.
         let mut mesh_batch = 0;
 
@@ -4507,14 +4540,50 @@ impl Renderer {
     }
 }
 
+impl Renderer {
+    /// Starts rasterizing an SVG that pre-warmed content draws at `bounds`,
+    /// at the size the same draw would upload in a frame.
+    #[cfg(feature = "svg")]
+    fn prewarm_svg(&mut self, svg: &core::Svg, bounds: Rectangle) {
+        if svg.opacity <= 0.0 {
+            return;
+        }
+        let scale = self.scale.map_or(1.0, renderer::Scale::total);
+        let bounds = nudge::round(bounds * self.layers.transformation() * scale);
+        if !(bounds.width >= 1.0 && bounds.height >= 1.0) {
+            return;
+        }
+        let size = Size::new(bounds.width as u32, bounds.height as u32);
+        let mut cache = self.image_cache.borrow_mut();
+        cache.prefetch_vector(&svg.handle, svg.color, size);
+        #[cfg(feature = "image")]
+        cache.prefetch_frozen_vector(&svg.handle, svg.color, size);
+    }
+}
+
 impl core::Renderer for Renderer {
+    fn start_prewarm(&mut self) -> bool {
+        self.prewarm += 1;
+        true
+    }
+
+    fn end_prewarm(&mut self) {
+        self.prewarm = self.prewarm.saturating_sub(1);
+    }
+
     fn start_layer(&mut self, bounds: Rectangle) {
+        if self.prewarm > 0 {
+            return;
+        }
         self.layers.push_clip(bounds);
         self.tag_current_layer();
         self.push_scope(LayerScope::default());
     }
 
     fn start_layer_retained(&mut self, visible: Rectangle, retained: Rectangle) {
+        if self.prewarm > 0 {
+            return;
+        }
         let enclosing_depth = self.layer_scopes.last().map_or(0, |scope| scope.depth);
         self.layers.push_clip_retained(visible, retained);
         self.layers
@@ -4533,6 +4602,9 @@ impl core::Renderer for Renderer {
         rotation: f32,
         origin: Point,
     ) {
+        if self.prewarm > 0 {
+            return;
+        }
         // The origin is where the widget is laid out; the group composites in
         // window space, under whatever its ancestors translated or scaled.
         let origin = origin * self.layers.transformation();
@@ -4540,10 +4612,16 @@ impl core::Renderer for Renderer {
     }
 
     fn end_layer_composite(&mut self) {
+        if self.prewarm > 0 {
+            return;
+        }
         <Self as core::Renderer>::end_layer(self);
     }
 
     fn start_layer_alpha(&mut self, bounds: Rectangle, alpha: f32) {
+        if self.prewarm > 0 {
+            return;
+        }
         self.layers.push_clip(bounds);
 
         let alpha = if alpha.is_finite() {
@@ -4599,14 +4677,23 @@ impl core::Renderer for Renderer {
     }
 
     fn set_material_waker(&mut self, waker: core::shell::Waker) {
+        if self.prewarm > 0 {
+            return;
+        }
         self.material.set_waker(waker);
     }
 
     fn request_material_redraw(&self) {
+        if self.prewarm > 0 {
+            return;
+        }
         self.material.request_redraw();
     }
 
     fn start_layer_material(&mut self, bounds: Rectangle, material: core::material::Material) {
+        if self.prewarm > 0 {
+            return;
+        }
         self.layers.push_clip(bounds);
         self.tag_current_layer();
         self.push_scope(LayerScope::default());
@@ -4623,6 +4710,9 @@ impl core::Renderer for Renderer {
     }
 
     fn start_layer_rounded(&mut self, bounds: Rectangle, radius: core::border::Radius) {
+        if self.prewarm > 0 {
+            return;
+        }
         self.layers.push_clip_rounded(bounds, radius);
         self.begin_rounded_group();
     }
@@ -4633,6 +4723,9 @@ impl core::Renderer for Renderer {
         bounds: Rectangle,
         radius: Option<core::border::Radius>,
     ) -> bool {
+        if self.prewarm > 0 {
+            return false;
+        }
         use core::renderer::{LayoutLayer, presentation::Error};
         let admission = (|| {
             let Some(recording) = self.recordings.last() else {
@@ -4783,6 +4876,9 @@ impl core::Renderer for Renderer {
         &self,
         node: core::renderer::NodeId,
     ) -> Option<core::renderer::ClipCapture> {
+        if self.prewarm > 0 {
+            return None;
+        }
         let recording = self.recordings.last()?;
         let program = recording.presentation.as_ref()?;
         let _ = program.clip_node(node.0)?;
@@ -4806,6 +4902,9 @@ impl core::Renderer for Renderer {
     }
 
     fn layout_reveal_capture_viewport(&self, node: core::renderer::NodeId) -> Option<Rectangle> {
+        if self.prewarm > 0 {
+            return None;
+        }
         let program = self.recordings.last()?.presentation.as_ref()?;
         let bounds = program
             .clip_node(node.0)?
@@ -4821,6 +4920,9 @@ impl core::Renderer for Renderer {
     }
 
     fn start_layout_reveal(&mut self, node: core::renderer::NodeId, progress: f32) -> bool {
+        if self.prewarm > 0 {
+            return false;
+        }
         use core::renderer::{LayoutLayer, presentation::Error};
         let admission = (|| {
             let Some(recording) = self.recordings.last() else {
@@ -4874,6 +4976,9 @@ impl core::Renderer for Renderer {
     }
 
     fn end_layer(&mut self) {
+        if self.prewarm > 0 {
+            return;
+        }
         let end = self.layers.active_len();
         self.layers.pop_clip();
 
@@ -4907,6 +5012,9 @@ impl core::Renderer for Renderer {
         &mut self,
         program: std::sync::Arc<core::renderer::presentation::Program>,
     ) -> Result<(), core::renderer::presentation::Error> {
+        if self.prewarm > 0 {
+            return Err(core::renderer::presentation::Error::UnsupportedBackend);
+        }
         use core::renderer::presentation::Error;
         if self.recordings.len() != 1 {
             self.presentation_refusal = Some(Error::RecordingState);
@@ -4950,6 +5058,9 @@ impl core::Renderer for Renderer {
         &mut self,
         capture: core::renderer::docked::Capture,
     ) -> Result<(), core::renderer::presentation::Error> {
+        if self.prewarm > 0 {
+            return Err(core::renderer::presentation::Error::UnsupportedBackend);
+        }
         use core::renderer::presentation::Error;
         if self.recordings.is_empty() {
             return Err(Error::RecordingState);
@@ -5005,6 +5116,9 @@ impl core::Renderer for Renderer {
         input: core::layout::scroll::Input,
         paint: core::renderer::presentation::scroll_paint::Paint,
     ) -> Option<Rectangle> {
+        if self.prewarm > 0 {
+            return None;
+        }
         use core::renderer::presentation::{Error, MAX_ITEMS};
         let program = self
             .recordings
@@ -5055,6 +5169,9 @@ impl core::Renderer for Renderer {
         input: core::layout::scroll::Input,
         paint: core::renderer::presentation::scroll_paint::Paint,
     ) {
+        if self.prewarm > 0 {
+            return;
+        }
         let chrome = node.and_then(|node| {
             self.recordings
                 .last()?
@@ -5083,6 +5200,9 @@ impl core::Renderer for Renderer {
         }
     }
     fn end_scroll_view(&mut self, _node: core::renderer::NodeId) {
+        if self.prewarm > 0 {
+            return;
+        }
         self.mark_recording(core::renderer::NodeId::STATIC);
     }
 
@@ -5091,6 +5211,9 @@ impl core::Renderer for Renderer {
         scope: core::renderer::NodeId,
         observed: Rectangle,
     ) -> Option<core::renderer::CullCapture> {
+        if self.prewarm > 0 {
+            return None;
+        }
         let recording = self.recordings.last()?;
         let program = recording.presentation.as_ref()?;
         let cull = program.cull_source(scope.0)?;
@@ -5134,12 +5257,18 @@ impl core::Renderer for Renderer {
     }
 
     fn layout_culling_active(&self, scope: core::renderer::NodeId) -> bool {
+        if self.prewarm > 0 {
+            return false;
+        }
         self.recordings
             .last()
             .is_some_and(|recording| recording.path.contains(&scope))
     }
 
     fn retains_layout_leaf(&self, node: core::renderer::NodeId) -> bool {
+        if self.prewarm > 0 {
+            return false;
+        }
         self.recordings.len() == 1
             && self.recordings[0]
                 .presentation
@@ -5148,6 +5277,9 @@ impl core::Renderer for Renderer {
     }
 
     fn layout_capture_viewport(&self, node: core::renderer::NodeId) -> Option<Rectangle> {
+        if self.prewarm > 0 {
+            return None;
+        }
         let program = self.recordings.last()?.presentation.as_ref()?;
         program.owns_node(node.0).then(|| {
             let clip = program.clip();
@@ -5161,6 +5293,9 @@ impl core::Renderer for Renderer {
     }
 
     fn tab_strip_capture_viewport(&self, node: core::renderer::NodeId) -> Option<Rectangle> {
+        if self.prewarm > 0 {
+            return None;
+        }
         let program = self.recordings.last()?.presentation.as_ref()?;
         let bounds = program.tab_strip_node(node.0)?.source.union(program.clip());
         Some(Rectangle {
@@ -5172,6 +5307,9 @@ impl core::Renderer for Renderer {
     }
 
     fn editor_presentation_height(&self, node: core::renderer::NodeId) -> Option<f32> {
+        if self.prewarm > 0 {
+            return None;
+        }
         self.recordings.iter().rev().find_map(|recording| {
             recording.presentation.as_ref().and_then(|program| {
                 program
@@ -5191,6 +5329,9 @@ impl core::Renderer for Renderer {
         metrics: core::text::editor::ScrollMetrics,
         paint: core::text::editor::scrollbar::Paint,
     ) {
+        if self.prewarm > 0 {
+            return;
+        }
         let recording = self.recordings.last().filter(|r| r.presentation.is_some());
         if recording.is_some_and(|r| {
             !source.as_ref().is_some_and(|identity| {
@@ -5234,6 +5375,9 @@ impl core::Renderer for Renderer {
         quad: core::renderer::Quad,
         background: Background,
     ) {
+        if self.prewarm > 0 {
+            return;
+        }
         self.fill_owned_quad(node, owned_quad::OwnedQuad::new(quad, background));
     }
 
@@ -5245,6 +5389,9 @@ impl core::Renderer for Renderer {
         blink: core::layout::input::Blink,
         at: core::time::Instant,
     ) {
+        if self.prewarm > 0 {
+            return;
+        }
         let mut owned = owned_quad::OwnedQuad::new(quad, background);
         owned.blink = Some((blink, at));
         self.fill_owned_quad(node, owned);
@@ -5258,6 +5405,9 @@ impl core::Renderer for Renderer {
         background: Background,
         paint: core::layout::rule::Paint,
     ) {
+        if self.prewarm > 0 {
+            return;
+        }
         self.fill_owned_quad(
             node,
             owned_quad::OwnedQuad {
@@ -5275,6 +5425,9 @@ impl core::Renderer for Renderer {
     }
 
     fn reject_layout_paint(&mut self, node: core::renderer::NodeId) {
+        if self.prewarm > 0 {
+            return;
+        }
         for recording in &mut self.recordings {
             if recording
                 .presentation
@@ -5295,6 +5448,9 @@ impl core::Renderer for Renderer {
         viewport: Size,
         content: Size,
     ) -> Option<bool> {
+        if self.prewarm > 0 {
+            return None;
+        }
         self.presentation_state
             .presented_input()?
             .native_payload::<native_input::Frame>()?
@@ -5308,6 +5464,9 @@ impl core::Renderer for Renderer {
         recording: &core::renderer::Recording,
         sample: std::sync::Arc<core::renderer::presentation::Sample>,
     ) -> bool {
+        if self.prewarm > 0 {
+            return false;
+        }
         self.presentation_state.set_presented_input(None);
         let Some(scene) = recording.payload::<Scene>() else {
             return false;
@@ -5329,6 +5488,9 @@ impl core::Renderer for Renderer {
         recording: &core::renderer::Recording,
         sample: std::sync::Arc<core::renderer::presentation::Sample>,
     ) -> bool {
+        if self.prewarm > 0 {
+            return false;
+        }
         self.presentation_state.set_presented_input(None);
         let Some(scene) = recording.payload::<Scene>() else {
             return false;
@@ -5355,18 +5517,30 @@ impl core::Renderer for Renderer {
     }
 
     fn presented_layout(&self) -> Option<&std::sync::Arc<core::renderer::presentation::Sample>> {
+        if self.prewarm > 0 {
+            return None;
+        }
         self.presentation_state.presented_input()
     }
 
     fn clear_presented_layout(&mut self) {
+        if self.prewarm > 0 {
+            return;
+        }
         self.presentation_state.set_presented_input(None);
     }
 
     fn presentation_refusal(&self) -> Option<core::renderer::presentation::Error> {
+        if self.prewarm > 0 {
+            return None;
+        }
         self.presentation_refusal
     }
 
     fn start_recording(&mut self, bounds: Rectangle) -> bool {
+        if self.prewarm > 0 {
+            return false;
+        }
         let recorder = self.recordings.first().map_or_else(
             || self.docked_recorder.clone(),
             |recording| recording.recorder.clone(),
@@ -5375,6 +5549,9 @@ impl core::Renderer for Renderer {
     }
 
     fn start_staged_recording(&mut self, bounds: Rectangle) -> bool {
+        if self.prewarm > 0 {
+            return false;
+        }
         if !self.recordings.is_empty() {
             return false;
         }
@@ -5382,6 +5559,9 @@ impl core::Renderer for Renderer {
     }
 
     fn start_layout_recording(&mut self, node: core::renderer::NodeId) -> bool {
+        if self.prewarm > 0 {
+            return false;
+        }
         let active = self
             .recordings
             .last()
@@ -5397,6 +5577,9 @@ impl core::Renderer for Renderer {
     }
 
     fn mark_recording_at(&mut self, node: core::renderer::NodeId, baseline: core::Vector) {
+        if self.prewarm > 0 {
+            return;
+        }
         self.mark_recording(node);
         if node == core::renderer::NodeId::STATIC {
             return;
@@ -5407,6 +5590,9 @@ impl core::Renderer for Renderer {
     }
 
     fn mark_recording(&mut self, node: core::renderer::NodeId) {
+        if self.prewarm > 0 {
+            return;
+        }
         // `mark_recording` is called by widgets during ordinary drawing too,
         // where its renderer contract is a no-op. Keep the all-layer flush
         // strictly behind this check: walking every active layer outside a
@@ -5505,6 +5691,9 @@ impl core::Renderer for Renderer {
     }
 
     fn finish_recording(&mut self) -> Option<core::renderer::Recording> {
+        if self.prewarm > 0 {
+            return None;
+        }
         // Settle pending meshes/text into the current layer before capturing,
         // or a retained node would miss whatever was still buffered.
         self.layers.flush();
@@ -5635,6 +5824,9 @@ impl core::Renderer for Renderer {
     }
 
     fn replay(&mut self, recording: &core::renderer::Recording, translation: core::Vector) -> bool {
+        if self.prewarm > 0 {
+            return false;
+        }
         self.presentation_sample_valid = false;
         if recording.presentation().is_some() {
             self.presentation_refusal =
@@ -5682,6 +5874,9 @@ impl core::Renderer for Renderer {
     }
 
     fn reuse_frame(&mut self) -> bool {
+        if self.prewarm > 0 {
+            return false;
+        }
         self.reuse_next = self.prepared.is_some();
         self.reuse_next
     }
@@ -5691,6 +5886,9 @@ impl core::Renderer for Renderer {
         recording: &core::renderer::Recording,
         tracks: &[core::renderer::Track],
     ) -> bool {
+        if self.prewarm > 0 {
+            return false;
+        }
         self.replay_tracks_at(recording, tracks, core::time::Instant::now())
     }
 
@@ -5700,6 +5898,9 @@ impl core::Renderer for Renderer {
         tracks: &[core::renderer::Track],
         at: core::time::Instant,
     ) -> bool {
+        if self.prewarm > 0 {
+            return false;
+        }
         self.presentation_sample_valid = false;
         self.presentation_refusal = None;
         let Some(scene) = recording.payload::<Scene>() else {
@@ -5840,6 +6041,9 @@ impl core::Renderer for Renderer {
     }
 
     fn fill_quad(&mut self, quad: core::renderer::Quad, background: impl Into<Background>) {
+        if self.prewarm > 0 {
+            return;
+        }
         let background = background.into();
         // A quad that paints nothing is not drawn: a transparent full-window
         // fill (a dim waiting to fade in) still reads and blends every pixel.
@@ -5898,6 +6102,7 @@ impl core::Renderer for Renderer {
     }
 
     fn reset(&mut self, new_bounds: Rectangle) {
+        self.prewarm = 0;
         self.presentation_state.set_presented_input(None);
         self.presentation_sample_valid = false;
         self.text.begin_font_frame();
@@ -5939,6 +6144,9 @@ impl core::text::Renderer for Renderer {
         editor: &mut Self::Editor,
         viewport: Size,
     ) -> bool {
+        if self.prewarm > 0 {
+            return false;
+        }
         let Some(sample) = self.presentation_state.presented_input() else {
             return false;
         };
@@ -5958,6 +6166,9 @@ impl core::text::Renderer for Renderer {
         color: Color,
         clip_bounds: Rectangle,
     ) {
+        if self.prewarm > 0 {
+            return;
+        }
         let (layer, transformation) = self.layers.current_mut();
 
         layer.draw_paragraph(text, position, color, clip_bounds, transformation);
@@ -5969,6 +6180,9 @@ impl core::text::Renderer for Renderer {
         editor: &Self::Editor,
         paint: &core::text::editor::paint::Paint<'_, core::Font>,
     ) {
+        if self.prewarm > 0 {
+            return;
+        }
         use core::Renderer as _;
         use core::renderer::presentation::{Error, MAX_ITEMS};
         use core::text::Editor as _;
@@ -6081,6 +6295,9 @@ impl core::text::Renderer for Renderer {
         color: Color,
         clip_bounds: Rectangle,
     ) {
+        if self.prewarm > 0 {
+            return;
+        }
         let (layer, transformation) = self.layers.current_mut();
         layer.draw_editor(editor, position, color, clip_bounds, transformation);
     }
@@ -6092,6 +6309,9 @@ impl core::text::Renderer for Renderer {
         color: Color,
         clip_bounds: Rectangle,
     ) {
+        if self.prewarm > 0 {
+            return;
+        }
         let (layer, transformation) = self.layers.current_mut();
         layer.draw_text(text, position, color, clip_bounds, transformation);
     }
@@ -6099,6 +6319,9 @@ impl core::text::Renderer for Renderer {
 
 impl graphics::text::Renderer for Renderer {
     fn fill_raw(&mut self, raw: graphics::text::Raw) {
+        if self.prewarm > 0 {
+            return;
+        }
         let (layer, transformation) = self.layers.current_mut();
         layer.draw_text_raw(raw, transformation);
     }
@@ -6129,6 +6352,9 @@ impl core::image::Renderer for Renderer {
         clip_bounds: Rectangle,
         scale: f32,
     ) {
+        if self.prewarm > 0 {
+            return;
+        }
         use core::Renderer as _;
         let captured = node.is_some_and(|node| {
             self.capture_media(
@@ -6150,6 +6376,9 @@ impl core::image::Renderer for Renderer {
     }
 
     fn draw_image(&mut self, image: core::Image, bounds: Rectangle, clip_bounds: Rectangle) {
+        if self.prewarm > 0 {
+            return;
+        }
         // A fully transparent image paints nothing; drawn, a full-window one
         // still reads and blends every pixel.
         if image.opacity <= 0.0 {
@@ -6173,6 +6402,10 @@ impl core::svg::Renderer for Renderer {
         bounds: Rectangle,
         clip_bounds: Rectangle,
     ) {
+        if self.prewarm > 0 {
+            self.prewarm_svg(&svg, bounds);
+            return;
+        }
         use core::Renderer as _;
         let captured = node.is_some_and(|node| {
             self.capture_media(
@@ -6194,6 +6427,10 @@ impl core::svg::Renderer for Renderer {
     }
 
     fn draw_svg(&mut self, svg: core::Svg, bounds: Rectangle, clip_bounds: Rectangle) {
+        if self.prewarm > 0 {
+            self.prewarm_svg(&svg, bounds);
+            return;
+        }
         self.claim_native_vector(&svg.handle);
         if svg.opacity <= 0.0 {
             return;
@@ -6205,6 +6442,9 @@ impl core::svg::Renderer for Renderer {
 
 impl graphics::mesh::Renderer for Renderer {
     fn draw_mesh(&mut self, mesh: graphics::Mesh) {
+        if self.prewarm > 0 {
+            return;
+        }
         debug_assert!(
             !mesh.indices().is_empty(),
             "Mesh must not have empty indices"
@@ -6220,6 +6460,9 @@ impl graphics::mesh::Renderer for Renderer {
     }
 
     fn draw_mesh_cache(&mut self, cache: mesh::Cache) {
+        if self.prewarm > 0 {
+            return;
+        }
         let (layer, transformation) = self.layers.current_mut();
         layer.draw_mesh_cache(cache, transformation);
     }
@@ -6240,6 +6483,9 @@ impl graphics::geometry::Renderer for Renderer {
         bounds: Rectangle,
         border: graphics::geometry::border::Border,
     ) {
+        if self.prewarm > 0 {
+            return;
+        }
         let mut paint = owned_quad::OwnedQuad::new(
             core::renderer::Quad {
                 bounds,
@@ -6252,6 +6498,9 @@ impl graphics::geometry::Renderer for Renderer {
     }
 
     fn draw_geometry(&mut self, geometry: Self::Geometry) {
+        if self.prewarm > 0 {
+            return;
+        }
         #[cfg(feature = "svg")]
         {
             let images: &[graphics::Image] = match &geometry {
@@ -6301,6 +6550,9 @@ impl graphics::geometry::Renderer for Renderer {
 
 impl primitive::Renderer for Renderer {
     fn draw_primitive(&mut self, bounds: Rectangle, primitive: impl Primitive) {
+        if self.prewarm > 0 {
+            return;
+        }
         let (layer, transformation) = self.layers.current_mut();
         layer.draw_primitive(bounds, primitive, transformation);
     }

@@ -1,4 +1,5 @@
 // Modified by enzUI contributors. See FORK.md.
+pub(crate) mod pool;
 pub(crate) mod source;
 use crate::core::svg;
 use crate::core::{Color, Size};
@@ -43,7 +44,7 @@ pub struct Cache {
     rasterized: FxHashMap<(u64, u32, u32, ColorFilter), atlas::Entry>,
     /// CPU copies of filtered in-memory SVG rasters in upload order, with the
     /// frame that last drew each one.
-    filtered_rasters: VecDeque<(RasterKey, Vec<u8>, u64)>,
+    filtered_rasters: VecDeque<(RasterKey, pool::Raster, u64)>,
     svg_last_used: FxHashMap<u64, u64>,
     rasterized_last_used: FxHashMap<(u64, u32, u32, ColorFilter), u64>,
     /// Rasters of SVGs the render lane cannot rasterize itself, by size and
@@ -214,7 +215,7 @@ impl Cache {
             let Svg::Loaded(tree) = self.load(handle) else {
                 return None;
             };
-            let rgba = rasterize(handle, tree, size, color)?;
+            let rgba = pool::obtain(key, handle, tree, size)?;
             let retain = matches!(handle.data(), svg::Data::Bytes(_))
                 && rgba.len() <= FILTER_CACHE_BYTES
                 && !tree.filters().is_empty();
@@ -246,7 +247,7 @@ impl Cache {
         }
     }
 
-    fn retain_filtered_raster(&mut self, key: RasterKey, rgba: Vec<u8>) {
+    fn retain_filtered_raster(&mut self, key: RasterKey, rgba: pool::Raster) {
         let bytes = rgba.len();
         let mut retained = self
             .filtered_rasters
@@ -287,10 +288,66 @@ impl Cache {
             return None;
         };
         let tree = Arc::clone(tree);
-        let rgba = rasterize(handle, &tree, size, color)?;
+        let rgba = pool::obtain(key, handle, &tree, size)?;
         let source = budget.capture(size.width, size.height, &rgba)?;
         let _ = self.frozen.insert(key, (Arc::clone(&source), frame));
         Some(source)
+    }
+
+    /// Starts rasterizing `handle` at `size`, tinted by `color`, off the UI
+    /// thread when this cache cannot upload it from memory and drawing it
+    /// would be expensive. A later [`Self::upload`] of the same raster takes
+    /// the result.
+    pub(crate) fn prefetch(&mut self, handle: &svg::Handle, color: Option<Color>, size: Size<u32>) {
+        let key = (
+            handle.id(),
+            size.width,
+            size.height,
+            color.map(Color::into_rgba8),
+        );
+        if self.rasterized.contains_key(&key)
+            || self
+                .filtered_rasters
+                .iter()
+                .any(|(stored, _, _)| *stored == key)
+        {
+            return;
+        }
+        self.submit(handle, key, size);
+    }
+
+    /// Like [`Self::prefetch`], for a later [`Self::freeze`].
+    #[cfg(feature = "image")]
+    pub(crate) fn prefetch_frozen(
+        &mut self,
+        handle: &svg::Handle,
+        color: Option<Color>,
+        size: Size<u32>,
+    ) {
+        let key = (
+            handle.id(),
+            size.width,
+            size.height,
+            color.map(Color::into_rgba8),
+        );
+        if self.frozen.contains_key(&key) {
+            return;
+        }
+        // Only filtered vectors are frozen; the render lane draws the others
+        // from their sources itself.
+        if matches!(self.load(handle), Svg::Loaded(tree) if !tree.filters().is_empty()) {
+            self.submit(handle, key, size);
+        }
+    }
+
+    fn submit(&mut self, handle: &svg::Handle, key: RasterKey, size: Size<u32>) {
+        let Svg::Loaded(tree) = self.load(handle) else {
+            return;
+        };
+        if pool::is_expensive(tree, size) {
+            let tree = Arc::clone(tree);
+            let _ = pool::submit(key, handle, &tree);
+        }
     }
 
     /// Advance the cache epoch and evict entries past the grace policy.

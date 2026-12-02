@@ -13,6 +13,7 @@ mod action;
 mod column;
 mod mouse_area;
 mod pin;
+pub mod prewarm;
 mod responsive;
 mod stack;
 mod themer;
