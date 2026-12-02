@@ -2564,6 +2564,7 @@ impl Renderer {
             let _submissions = self.engine.pause_submissions();
             self.text.trim()
         };
+        self.text.trim_fonts(self.independent_replay);
         self.prepared = Some(Prepared {
             text_epoch: (!cached_atlas_shrank).then_some(text_epoch),
             ..target_prepared

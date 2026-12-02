@@ -592,10 +592,19 @@ impl State {
     pub fn trim(&mut self) -> bool {
         self.cache.trim();
         let atlas_shrank = self.storage.trim();
-        font_system().write().expect("Write font system").trim();
-
         self.prepare_layer = 0;
         atlas_shrank
+    }
+
+    pub(crate) fn trim_fonts(&mut self, independent_replay: bool) {
+        if let Some(fonts) = &mut self.raster_fonts {
+            fonts
+                .system
+                .shape_run_cache
+                .trim(crate::graphics::text::SHAPE_RUN_FRAMES);
+        } else if !independent_replay {
+            font_system().write().expect("Write font system").trim();
+        }
     }
 }
 
