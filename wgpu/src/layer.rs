@@ -1672,7 +1672,8 @@ fn editor_lines(text: &Text, element: &mut impl FnMut(u64, Rectangle)) -> bool {
     };
     let buffer = editor.buffer();
     let unit = editor.hint_factor().unwrap_or(1.0);
-    // Without the fonts, each line is taken to paint the whole editor.
+    // A line whose faces were never measured and whose fonts another thread
+    // holds is taken to paint the whole editor.
     let mut fonts = crate::graphics::text::font_system().try_write().ok();
     for run in buffer.layout_runs() {
         let mut hash = PaintHasher::default();
@@ -1700,9 +1701,10 @@ fn editor_lines(text: &Text, element: &mut impl FnMut(u64, Rectangle)) -> bool {
             hash.hash(&glyph.cache_key_flags);
             hash.option(glyph.color_opt, |hash, color| hash.u64(u64::from(color.0)));
         }
-        let span = fonts
-            .as_mut()
-            .and_then(|fonts| crate::graphics::text::reach::run_span(&run, fonts.raw()));
+        let span = crate::graphics::text::reach::shared_run_span(
+            &run,
+            fonts.as_mut().map(|fonts| fonts.raw()),
+        );
         let painted = match span {
             Some((top, bottom)) => Rectangle::new(
                 Point::new(clip_bounds.x, position.y + top / unit - GLYPH_RASTER_SLACK),

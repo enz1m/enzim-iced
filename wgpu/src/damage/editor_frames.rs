@@ -430,6 +430,18 @@ fn an_editor_painted_in_part_matches_a_full_paint_at_fractional_scale() {
 /// Caret blinks and typing paint a small part of the editor.
 #[test]
 fn a_caret_blink_and_a_keystroke_paint_one_line() {
+    caret_and_keystroke(false);
+}
+
+/// Sabotage: measuring editor lines only while the shared font system is
+/// free makes a frame drawn during another window's shaping paint the
+/// whole editor.
+#[test]
+fn a_caret_blink_paints_one_line_while_another_thread_holds_the_fonts() {
+    caret_and_keystroke(true);
+}
+
+fn caret_and_keystroke(contended: bool) {
     let viewport = Viewport::with_physical_size(
         Size::new(WINDOW.width as u32, WINDOW.height as u32),
         renderer::Scale {
@@ -441,19 +453,34 @@ fn a_caret_blink_and_a_keystroke_paint_one_line() {
     window.track_frame_damage(true);
     let kept = target(&window, viewport.physical_size());
     let mut scene = Scene::new();
-    let mut painted = |scene: &mut Scene| {
+    let mut painted = |scene: &mut Scene, contended: bool| {
         scene.update();
+        // The frame is hashed before it is prepared, and preparing it
+        // waits for the fonts, so the holder lets go after a while.
+        let holder = contended.then(|| {
+            let (held, wait) = std::sync::mpsc::channel();
+            let thread = std::thread::spawn(move || {
+                let _fonts = crate::graphics::text::font_system().write().unwrap();
+                held.send(()).unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(500));
+            });
+            wait.recv().unwrap();
+            thread
+        });
         scene.draw(&mut window);
         let _ = window.present_damaged(BACKGROUND, &kept, &viewport, false);
+        if let Some(thread) = holder {
+            thread.join().unwrap();
+        }
         window
             .take_present_damage()
             .map(|regions| regions.iter().map(|[_, _, w, h]| w * h).sum::<u32>())
     };
-    assert_eq!(painted(&mut scene), None, "the first frame is whole");
+    assert_eq!(painted(&mut scene, false), None, "the first frame is whole");
     scene.caret = false;
-    let blink = painted(&mut scene).expect("a blink is painted in part");
+    let blink = painted(&mut scene, contended).expect("a blink is painted in part");
     scene.perform(Action::Edit(Edit::Insert('x')));
-    let keystroke = painted(&mut scene).expect("a keystroke is painted in part");
+    let keystroke = painted(&mut scene, contended).expect("a keystroke is painted in part");
     let line = LineHeight::default().to_absolute(Pixels(TEXT_SIZE)).0;
     assert!(blink as f32 <= 4.0 * line, "a blink painted {blink} px");
     assert!(

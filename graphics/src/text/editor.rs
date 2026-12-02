@@ -1582,6 +1582,9 @@ impl editor::Editor for Editor {
             }
 
             buffer.shape_until_scroll(font_system.raw(), false);
+            // The renderer damages editor lines by their reach without
+            // waiting for the font system.
+            text::reach::remember_shared(buffer, font_system.raw());
 
             if scroll_index_changed {
                 internal.scroll_index = None;
