@@ -3378,10 +3378,7 @@ impl Renderer {
         pixels
     }
 
-    /// Counts glyphs added to or moved in the shared text atlas. An evicted
-    /// glyph's pixels stay until a new glyph is added in its place, and growth
-    /// and shrinking move glyphs, so an unchanged count means the glyphs a
-    /// prepared frame points at are still where they were.
+    // Eviction alone leaves glyph pixels in place until their atlas slots are reused.
     fn text_epoch(&self) -> u64 {
         let statistics = self.engine.text_pipeline.statistics();
         statistics

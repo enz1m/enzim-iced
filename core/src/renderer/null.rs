@@ -188,9 +188,7 @@ impl text::Editor for () {
     }
 
     fn perform(&mut self, _action: text::editor::Action) -> Option<text::editor::EditDelta> {
-        // The null editor holds no text: `with_text` discards it and `line`
-        // returns `None`. No action can change text that is not there, so
-        // there is never a delta to report.
+        // The null editor discards text, so actions never produce a delta.
         None
     }
 

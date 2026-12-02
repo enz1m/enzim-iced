@@ -90,18 +90,14 @@ use program::Program;
 use rustc_hash::FxHashMap;
 use std::borrow::Cow;
 
-/// An opt-in frame cap for windows without recent input (`ICED_IDLE_FPS`, 5–59).
-///
-/// A window that keeps redrawing with no input for [`idle_cap::GRACE`] draws at
-/// most at the capped rate; touch, pointer, wheel, key and IME input restore the
-/// full rate at once. Without the variable no frame is held.
+// ICED_IDLE_FPS caps idle redraws at 5–59 fps and defaults to no cap.
 pub(crate) mod idle_cap {
     use std::sync::OnceLock;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use crate::core::time::{Duration, Instant};
 
-    // Input this recent keeps the full rate (a fling's tail, a kinetic scroll).
+    // The grace period keeps kinetic scrolling at full rate after input ends.
     pub(crate) const GRACE: Duration = Duration::from_millis(1200);
     static START: OnceLock<Instant> = OnceLock::new();
     static LAST_INPUT_MS: AtomicU64 = AtomicU64::new(0);
@@ -112,7 +108,6 @@ pub(crate) mod idle_cap {
             + 1
     }
 
-    /// The minimum time between idle frames, when a cap is set
     pub fn period() -> Option<Duration> {
         static PERIOD: OnceLock<Option<Duration>> = OnceLock::new();
         *PERIOD.get_or_init(|| parse(std::env::var("ICED_IDLE_FPS").ok().as_deref()))
@@ -134,7 +129,6 @@ pub(crate) mod idle_cap {
         last == 0 || since_start(now).saturating_sub(last) > GRACE.as_millis() as u64
     }
 
-    /// When a frame asked for at `now` may be drawn: now, or the next allowed instant
     pub fn hold_until(drawn_at: Option<Instant>, now: Instant) -> Option<Instant> {
         let period = period()?;
         let next = drawn_at? + period;

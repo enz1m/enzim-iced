@@ -39,11 +39,7 @@ impl Recording {
         }
     }
 
-    /// Borrows the backend payload, if it has the expected type.
-    ///
-    /// Returns `None` for a recording produced by a *different* backend, which
-    /// is what makes a renderer swap (or a fallback) safe rather than a
-    /// mis-cast: the replay simply reports that it did not happen.
+    /// Returns the payload for its original backend type, or `None` if the type differs.
     pub fn payload<T: std::any::Any + Send + Sync>(&self) -> Option<&T> {
         self.payload.downcast_ref::<T>()
     }
@@ -167,14 +163,9 @@ pub enum LayoutLayer {
     Inherited,
 }
 
-/// A compositor animation track: the properties applied to one retained scene
-/// node when the scene is replayed (enzICED #2219).
+/// Placement, opacity, scale, rotation, and clipping for one retained scene node.
 ///
-/// These are the properties a compositor can apply to already-recorded paint
-/// without asking a widget anything: placement, opacity, uniform scale,
-/// rotation and clipping. Scale and rotation are applied to the node's
-/// renderer-owned offscreen target, not by re-deriving baked
-/// quad/text/custom-primitive geometry.
+/// Scale and rotation apply to the composited node as a whole.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Track {
     /// The node this track drives.
@@ -190,17 +181,10 @@ pub struct Track {
     /// Scale and rotation origin, in the coordinates the node's layout is in,
     /// mapped like [`clip`](Self::clip).
     pub scale_origin: crate::Point,
-    /// Rotation about [`scale_origin`](Self::scale_origin), in radians,
-    /// clockwise on screen. Like scale, it turns the node as one composited
-    /// surface: a widget that turns paints through
-    /// [`Renderer::with_layer_composite`] with the same angle, so a drawn and
-    /// a replayed frame sample the same texture.
+    /// Clockwise rotation on screen, in radians about [`scale_origin`](Self::scale_origin).
     pub rotation: f32,
-    /// An optional clip applied to the node, in the coordinates its layout
-    /// is in. It is not moved by `translation`; replay maps it through the
-    /// transform the node's ancestors applied when it was recorded, so a
-    /// node inside a scrolled or translated parent is clipped where it is
-    /// shown.
+    /// Clip in layout coordinates, mapped through the recorded ancestor transform.
+    /// This clip stays in place when the node translates.
     pub clip: Option<Rectangle>,
 }
 
@@ -271,9 +255,8 @@ impl Track {
                     width: mix(a.width, b.width),
                     height: mix(a.height, b.height),
                 }),
-                // A clip that only one end declares is applied for the whole
-                // travel: growing one out of nothing would clip the node away
-                // on the first frame.
+                // A clip from a single endpoint stays in effect to prevent clipping away
+                // the node during interpolation.
                 (Some(clip), None) | (None, Some(clip)) => Some(clip),
                 (None, None) => None,
             },
@@ -281,21 +264,10 @@ impl Track {
     }
 }
 
-/// A renderer-owned animation for one scene node: the *description* of a
-/// track's whole travel, which the lane samples from the presentation clock
-/// (enzICED #2219).
+/// A keyframed scene-node animation sampled by the renderer's presentation clock.
 ///
-/// A [`Track`] is one sampled instant; a [`TrackAnimation`] is the curve. The
-/// difference is the entire isolation claim: a widget that publishes sampled
-/// tracks needs the UI thread to wake for every frame, while a widget that
-/// publishes an animation hands the render lane everything it needs to keep
-/// advancing the node on its own clock -- including while the UI thread is
-/// blocked in unrelated work.
-///
-/// The easing lives in the *keyframes*, not in the lane: the effect samples its
-/// own curve into `keyframes` (which is what keeps theme easing, reduced motion
-/// and per-effect shaping on the widget side), and the lane only interpolates
-/// between neighbours on a normalised timeline.
+/// The publisher supplies easing in the keyframes. The renderer interpolates
+/// between adjacent samples independently of the UI thread.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TrackAnimation {
     /// The node this animation drives.
@@ -304,17 +276,10 @@ pub struct TrackAnimation {
     pub start: crate::time::Instant,
     /// How long the travel lasts. A zero duration is a settled value.
     pub duration: crate::time::Duration,
-    /// The eased curve, as `(t, value)` pairs with `t` ascending over `0..=1`.
-    ///
-    /// At least two are required; an animation with fewer is refused by
-    /// [`TrackAnimation::is_usable`] rather than silently sampled as a
-    /// constant.
+    /// At least two eased samples with ascending progress in `0..=1`.
     pub keyframes: Vec<(f32, Track)>,
-    /// Increments whenever the effect retargets or reverses (enzICED #2219).
-    ///
-    /// The lane uses it to tell a *continuation* of the same travel from a new
-    /// one, so a retarget does not restart a track that is already running and
-    /// a re-publication of the same travel does not jump it back.
+    /// Increment on retarget or reversal so the renderer can distinguish a new transition
+    /// from republication of a running one.
     pub generation: u64,
 }
 
@@ -340,10 +305,7 @@ impl TrackAnimation {
         self.progress(now) >= 1.0
     }
 
-    /// The track this animation presents at `now`.
-    ///
-    /// Returns `None` when the animation has no usable curve, so a caller can
-    /// never mistake a malformed animation for a settled one.
+    /// Samples the track at `now`, returning `None` for an unusable curve.
     pub fn sample(&self, now: crate::time::Instant) -> Option<Track> {
         if !self.is_usable() {
             return None;
@@ -351,8 +313,6 @@ impl TrackAnimation {
 
         let t = self.progress(now);
 
-        // Keyframes are in time order: the first at or after `t` and the one
-        // before it, found by bisection (a travel can carry thousands).
         let index = self.keyframes.partition_point(|keyframe| keyframe.0 < t);
         let Some(keyframe) = self.keyframes.get(index) else {
             return self.keyframes.last().map(|keyframe| keyframe.1);
@@ -582,17 +542,10 @@ pub trait Renderer {
         None
     }
 
-    /// Starts capturing every primitive recorded from now on, so the result can
-    /// be replayed on a later frame without asking any widget to draw again
-    /// (enzICED #2219).
+    /// Captures paint inside the given clip for later replay.
     ///
-    /// `bounds` opens a clip scope, which is what makes the capture
-    /// self-contained. Returns `false` when this renderer cannot retain paint;
-    /// the caller must then keep drawing normally. The default implementation
-    /// returns `false`, so every existing renderer keeps its exact behaviour
-    /// and the retained path is opt-in per backend.
-    ///
-    /// Must be paired with [`finish_recording`](Self::finish_recording).
+    /// If this returns `true`, pair it with [`Self::finish_recording`]. If it returns
+    /// `false`, continue drawing normally.
     fn start_recording(&mut self, bounds: Rectangle) -> bool {
         let _ = bounds;
         false
@@ -607,30 +560,14 @@ pub trait Renderer {
         false
     }
 
-    /// Attributes everything recorded from now on to scene node `node`
-    /// (enzICED #2219).
-    ///
-    /// This is what gives a recording internal structure: the paint before the
-    /// mark stays static, the paint after it belongs to `node` and can be
-    /// driven by a [`Track`]. Calling it again with
-    /// [`NodeId::STATIC`] returns to static content, so a moving subtree can sit
-    /// in the middle of a frame with unmoved siblings on both sides and keep
-    /// its painting order.
-    ///
-    /// Has no effect outside a recording.
+    /// Assigns subsequent paint to `node` during an active recording.
+    /// Use [`NodeId::STATIC`] to resume static paint in the same painting order.
     fn mark_recording(&mut self, node: NodeId) {
         let _ = node;
     }
 
-    /// [`mark_recording`](Self::mark_recording) for a node whose paint is
-    /// recorded already moved by `baseline`.
-    ///
-    /// The recording keeps the baseline with the node, and a [`Track`]
-    /// replaying that node is then read as the node's whole translation: the
-    /// replay moves the paint by `track.translation - baseline`. A widget that
-    /// draws its own travel can so publish one absolute curve, and a scene
-    /// recorded mid-travel stays consistent with it whichever frame drew it
-    /// (enzUI-ICED #3251). A backend that does not record ignores it.
+    /// Assigns subsequent paint to a node already translated by `baseline`.
+    /// Replay uses `track.translation - baseline` so tracks can specify absolute offsets.
     fn mark_recording_at(&mut self, node: NodeId, baseline: Vector) {
         let _ = baseline;
         self.mark_recording(node);
@@ -645,33 +582,21 @@ pub trait Renderer {
         false
     }
 
-    /// Closes the scope opened by [`start_recording`](Self::start_recording)
-    /// and returns the retained recording, if one was captured.
-    ///
-    /// The captured primitives are **also** left in the current frame, so
-    /// recording never costs an extra pass: the frame that records is a normal
-    /// frame that happens to keep a copy.
+    /// Ends capture and returns retained paint, when available.
+    /// Captured paint also remains in the current frame.
     fn finish_recording(&mut self) -> Option<Recording> {
         None
     }
 
-    /// Re-submits a previously captured `recording`, offset by `translation`,
-    /// without re-entering any widget (enzICED #2219).
-    ///
-    /// Returns `false` when this renderer cannot replay the recording -- a
-    /// foreign backend payload, or a backend with no retained path -- in which
-    /// case the caller must fall back to drawing the subtree.
+    /// Replays a recording at the given translation without redrawing its widgets.
+    /// If this returns `false`, draw normally.
     fn replay(&mut self, recording: &Recording, translation: Vector) -> bool {
         let _ = (recording, translation);
         false
     }
 
-    /// Arranges for the next present to show the frame last drawn again,
-    /// preparing only its custom primitives, so a primitive whose content
-    /// changed is drawn anew without any widget drawing (enzUI-ICED #3442).
-    ///
-    /// Returns `false` when the backend cannot: nothing is arranged and the
-    /// caller must draw the frame as usual.
+    /// Schedules the last drawn frame for presentation with refreshed custom primitives.
+    /// If this returns `false`, draw normally.
     fn reuse_frame(&mut self) -> bool {
         false
     }
@@ -700,8 +625,8 @@ pub trait Renderer {
     /// Starts recording a new layer.
     fn start_layer(&mut self, bounds: Rectangle);
 
-    /// Starts a layer whose current frame is clipped to `visible_bounds`, while
-    /// a retained copy preserves ink through `retained_bounds` (#2219).
+    /// Opens a layer clipped to `visible_bounds` while retaining paint
+    /// through `retained_bounds`.
     fn start_layer_retained(&mut self, visible_bounds: Rectangle, retained_bounds: Rectangle) {
         let _ = retained_bounds;
         self.start_layer(visible_bounds);
@@ -731,18 +656,11 @@ pub trait Renderer {
         self.end_layer();
     }
 
-    /// Starts recording a compositing layer with uniform `alpha`.
+    /// Starts a layer whose completed output is composited with uniform `alpha`.
     ///
-    /// A backend that supports subtree compositing records every primitive in
-    /// the layer at full strength and applies `alpha` once when the completed
-    /// layer is blended into its parent. This distinction is load-bearing:
-    /// applying alpha to each primitive separately would darken overlaps, and
-    /// nested alpha layers must multiply.
-    ///
-    /// The method is additive. Its default implementation ignores `alpha` and
-    /// forwards to [`start_layer`](Self::start_layer), preserving the fully
-    /// opaque historical behaviour of renderers that do not implement
-    /// compositing. Callers must pair it with [`end_layer`](Self::end_layer).
+    /// Applying opacity to the group preserves internal overlaps, and nested
+    /// layers multiply their opacity. The default opens an opaque layer.
+    /// Pair with [`Self::end_layer`].
     fn start_layer_alpha(&mut self, bounds: Rectangle, alpha: f32) {
         let _ = alpha;
         self.start_layer(bounds);
@@ -758,13 +676,11 @@ pub trait Renderer {
         self.end_layer();
     }
 
-    /// Starts one opacity/scale/rotation compositing group, scaled and turned
-    /// by `rotation` radians (clockwise on screen) about `origin`.
+    /// Starts a compositing group with uniform opacity, scale, and clockwise
+    /// rotation in radians about `origin`.
     ///
-    /// The default preserves the historical fallback by transforming
-    /// primitives inside an alpha layer. Backends with offscreen subtree
-    /// compositing override this pair so live and retained Scale frames use the
-    /// same texture path.
+    /// The default transforms primitives within an alpha layer. Backends may
+    /// transform the composited layer as a whole.
     fn start_layer_composite(
         &mut self,
         bounds: Rectangle,
@@ -804,20 +720,9 @@ pub trait Renderer {
         self.end_layer_composite();
     }
 
-    /// What this renderer can do with a sampled-backdrop [`Material`]
-    /// (enzUI-ICED #2950).
-    ///
-    /// Ask **before** deciding what to paint. A material region paints no fill
-    /// of its own when the answer is [`material::Support::Optical`], because
-    /// the composite writes those pixels; when the answer is
-    /// [`material::Support::Unsupported`] the caller must paint an opaque
-    /// panel instead, or leave a hole.
-    ///
-    /// The default is `Unsupported`, so every renderer that does not override
-    /// this keeps its exact previous behaviour and no caller is ever told a
-    /// blur happened that did not.
-    ///
-    /// [`Material`]: crate::material::Material
+    /// Reports support for sampled-backdrop material.
+    /// [`material::Support::Optical`] supplies the backdrop fill. Otherwise,
+    /// draw an opaque fallback.
     fn material_support(&self) -> material::Support {
         material::Support::Unsupported
     }
@@ -853,22 +758,11 @@ pub trait Renderer {
     /// The default does nothing for backends without material readback.
     fn request_material_redraw(&self) {}
 
-    /// Starts a layer whose backdrop is filtered by `material` before the
-    /// layer's own contents are drawn (enzUI-ICED #2950).
+    /// Filters previously drawn content through `material` behind a new layer.
     ///
-    /// This is an **ordered** boundary, which is the whole point: everything
-    /// painted before it is the material's source, and everything painted
-    /// inside it is foreground the material must never sample. A backend that
-    /// supports it resolves the content so far, filters it once for every
-    /// region sharing that source, composites this region, and only then draws
-    /// the layer.
-    ///
-    /// The method is additive. The default ignores `material` and forwards to
-    /// [`start_layer`](Self::start_layer), which is correct precisely because
-    /// a caller must consult [`material_support`](Self::material_support)
-    /// first and paint its own opaque panel when the answer is unsupported.
-    ///
-    /// Pair it with [`end_layer`](Self::end_layer), like every other layer.
+    /// The layer's own contents are excluded from the sample. Consult
+    /// [`Self::material_support`] to choose a fallback fill and pair with
+    /// [`Self::end_layer`].
     fn start_layer_material(&mut self, bounds: Rectangle, material: material::Material) {
         let _ = material;
         self.start_layer(bounds);
@@ -889,38 +783,14 @@ pub trait Renderer {
         self.end_layer();
     }
 
-    /// Starts recording a new layer whose contents are clipped to `bounds`
-    /// rounded by `radius` (enzICED #41).
-    ///
-    /// This is the rounded-corner counterpart of [`start_layer`]. It exists
-    /// because iced's clip stack is otherwise rectangle-only end to end, so a
-    /// child painted inside a rounded container spills over the corner arc
-    /// (enzUI-ICED #41, enzUI #80). Rounded clipping cannot be expressed at the
-    /// widget layer and must be provided by the renderer.
-    ///
-    /// The method is **additive**: the default implementation ignores `radius`
-    /// and forwards to [`start_layer`], preserving the exact previous behaviour
-    /// for every renderer that does not override it. A backend that can honour
-    /// the radius (currently `iced_tiny_skia`) overrides this to mask the
-    /// rounded corners; a backend that cannot (currently `iced_wgpu`, whose
-    /// hardware clip is `set_scissor_rect`) keeps the rectangular fallback.
-    ///
-    /// Callers must still pair this with [`end_layer`], exactly like
-    /// [`start_layer`].
-    ///
-    /// [`start_layer`]: Self::start_layer
-    /// [`end_layer`]: Self::end_layer
+    /// Starts a layer clipped to `bounds` with rounded corners.
+    /// The default uses a rectangular clip. Pair with [`Self::end_layer`].
     fn start_layer_rounded(&mut self, bounds: Rectangle, radius: border::Radius) {
         let _ = radius;
         self.start_layer(bounds);
     }
 
-    /// Draws the primitives recorded in the given closure in a new layer whose
-    /// contents are clipped to `bounds` rounded by `radius` (enzICED #41).
-    ///
-    /// The rounded-corner counterpart of [`with_layer`].
-    ///
-    /// [`with_layer`]: Self::with_layer
+    /// Draws inside a rounded layer using [`Self::start_layer_rounded`].
     fn with_layer_rounded(
         &mut self,
         bounds: Rectangle,
@@ -1000,15 +870,9 @@ pub trait Renderer {
         self.with_transformation(Transformation::translate(translation.x, translation.y), f);
     }
 
-    /// Paints `f` as the scene node `node`, moved by `offset`: the way a
-    /// widget draws something it animates with [`Track`]s.
-    ///
-    /// The offset is snapped to whole device pixels, as replay snaps a
-    /// track's movement, so a frame drawn here and a frame replayed from a
-    /// recording put every edge on the same pixel. The node is marked at the
-    /// snapped offset ([`mark_recording_at`](Self::mark_recording_at)) and
-    /// static content resumes after `f`. Publish tracks with the node's whole
-    /// translation, unsnapped; replay snaps it the same way.
+    /// Draws `f` as `node` at an offset snapped to device pixels.
+    /// Static recording resumes afterward. Publish tracks with the whole unsnapped
+    /// translation so replay can snap it identically.
     fn with_motion(&mut self, node: NodeId, offset: Vector, f: impl FnOnce(&mut Self)) {
         let factor = self.hint_factor().unwrap_or(1.0);
         let offset = if factor.is_finite() && factor > 0.0 {
@@ -1024,57 +888,10 @@ pub trait Renderer {
         self.mark_recording(NodeId::STATIC);
     }
 
-    /// Returns the **cumulative** [`Transformation`] currently in effect
-    /// (enzICED #46).
+    /// Returns the cumulative transformation from all active draw scopes.
     ///
-    /// Every [`with_transformation`] / [`with_translation`] scope composes onto
-    /// the enclosing one, so this returns the *product* of all the transforms
-    /// on the active stack — the transform that will actually be applied to
-    /// primitives recorded right now, not just the innermost scope. A getter
-    /// returning only the innermost translation reads as correct in every
-    /// single-level test and then silently loses ancestor offsets under
-    /// nesting, so the cumulative transform is deliberately the contract.
-    ///
-    /// # Why this exists
-    ///
-    /// A snapping widget (e.g. a monospaced text grid) rounds its glyph columns
-    /// to the pixel grid using absolute coordinates. That snap is only correct
-    /// if no fractional transform is applied *after* the widget draws. An
-    /// ancestor `with_translation(Vector::new(0.5, 0.25))` shifts the already
-    /// snapped columns by a sub-pixel amount and re-introduces the exact blur
-    /// the snap exists to prevent. Without a way to read the transform in
-    /// effect the widget cannot compensate; with it, the widget can snap in the
-    /// coordinate space that will actually be rasterised.
-    ///
-    /// # Scale interaction
-    ///
-    /// The returned [`Transformation`] carries **both** translation and scale.
-    /// [`Transformation::translation`] gives the accumulated offset (logical
-    /// units) and [`Transformation::scale_factor`] the accumulated scale.
-    /// [`scale`](Self::scale) is a separate, hint-derived backing scale
-    /// (window × application) used for metrics hinting; it is *not* folded into
-    /// this transform. To land on a device pixel a caller composes both: the
-    /// device position of a logical point `p` is
-    /// `(p * current_transformation()) * scale().total()`. Snapping in device
-    /// space therefore floors `((p * T).x) * s` and maps back.
-    ///
-    /// # Trait surface
-    ///
-    /// This is a **provided** method whose default returns
-    /// [`Transformation::IDENTITY`], so it is source-compatible: no existing
-    /// external implementor breaks. Every in-tree backend that actually tracks
-    /// a transformation stack (`iced_wgpu`, `iced_tiny_skia`, and the
-    /// `fallback::Renderer` wrapper) **overrides** it to return the real
-    /// cumulative transform. A backend that keeps the default (like the null
-    /// `()` renderer, which applies no transforms at all) reports identity,
-    /// which is correct for a renderer that never composes a transform. A
-    /// backend that *does* compose transforms but forgets to override this
-    /// would silently report identity — that is the documented risk of the
-    /// default, and the reason both real backends override it here rather than
-    /// inheriting the default.
-    ///
-    /// [`with_transformation`]: Self::with_transformation
-    /// [`with_translation`]: Self::with_translation
+    /// Multiply a transformed point by `scale().total()` to obtain device
+    /// coordinates. Backends that track transforms must override the identity default.
     fn current_transformation(&self) -> Transformation {
         Transformation::IDENTITY
     }
@@ -1255,12 +1072,7 @@ impl Default for Scale {
 
 #[cfg(test)]
 mod tests {
-    /// A travel's track at any instant is the interpolation of the two
-    /// keyframes around it, whichever way they are found: sampling bisects,
-    /// and matches a scan of every keyframe.
-    ///
-    /// Sabotage: pair the found keyframe with itself, or with the one after
-    /// it -- the samples between keyframes differ.
+    // A linear scan provides an independent reference between keyframes.
     #[test]
     fn a_sampled_travel_interpolates_the_keyframes_around_it() {
         let start = crate::time::Instant::now();
@@ -1318,18 +1130,7 @@ mod tests {
     use super::*;
     use crate::image;
 
-    /// A minimal [`Renderer`] that tracks a cumulative transformation stack
-    /// exactly the way the real backends (`iced_wgpu`, `iced_tiny_skia`) do:
-    /// each pushed transform is composed onto the top of the stack, and
-    /// [`current_transformation`] returns the top (enzICED #46).
-    ///
-    /// This lets the trait contract be exercised through the trait's own
-    /// [`with_translation`] / [`with_transformation`] scoping API without
-    /// pulling in a GPU/CPU backend.
-    ///
-    /// [`current_transformation`]: Renderer::current_transformation
-    /// [`with_translation`]: Renderer::with_translation
-    /// [`with_transformation`]: Renderer::with_transformation
+    // Models the renderer contract without a graphics backend.
     struct StackRenderer {
         transformations: Vec<Transformation>,
         started_layers: Vec<Rectangle>,
@@ -1351,8 +1152,6 @@ mod tests {
         fn end_layer(&mut self) {}
 
         fn start_transformation(&mut self, transformation: Transformation) {
-            // Compose onto the current top — the exact semantics of
-            // `graphics::layer::Stack::push_transformation`.
             let composed = *self.transformations.last().unwrap() * transformation;
             self.transformations.push(composed);
         }
@@ -1384,8 +1183,6 @@ mod tests {
         }
     }
 
-    /// The additive alpha seam keeps existing renderer implementations source
-    /// compatible and fully opaque by forwarding to their plain layer path.
     #[test]
     fn layer_alpha_default_forwards_to_plain_layer() {
         let mut renderer = StackRenderer::new();
@@ -1402,16 +1199,12 @@ mod tests {
         assert_eq!(renderer.started_layers, vec![bounds]);
     }
 
-    /// A renderer with nothing pushed reports identity — the anchor.
     #[test]
     fn current_transformation_defaults_to_identity() {
         let renderer = StackRenderer::new();
         assert_eq!(renderer.current_transformation(), Transformation::IDENTITY);
     }
 
-    /// Inside a single `with_translation(0.5, 0.25)` the widget reads back
-    /// exactly that fractional offset — calibrated against the literal vector,
-    /// an absolute anchor, not by inverting the getter.
     #[test]
     fn reads_back_single_fractional_translation() {
         let mut renderer = StackRenderer::new();
@@ -1423,17 +1216,13 @@ mod tests {
 
         assert_eq!(observed, Some(Vector::new(0.5, 0.25)));
 
-        // The scope has ended; the widget outside reads identity again.
         assert_eq!(
             renderer.current_transformation().translation(),
             Vector::new(0.0, 0.0)
         );
     }
 
-    /// The defining case the brief demands: nested translations read back the
-    /// **sum**, not the innermost. A getter returning only the innermost would
-    /// report (0.125, 0.5) at the deepest point and pass a single-level test
-    /// while dropping the ancestor's (0.5, 0.25).
+    // Fractional offsets distinguish the cumulative transform from the innermost scope.
     #[test]
     fn nested_translations_read_back_the_sum() {
         let mut renderer = StackRenderer::new();
@@ -1444,44 +1233,31 @@ mod tests {
             r.with_translation(Vector::new(0.125, 0.5), |r| {
                 inner = Some(r.current_transformation().translation());
             });
-            // Back in the outer scope: inner has been popped.
             outer_after_inner = Some(r.current_transformation().translation());
         });
 
-        // Absolute anchor computed by hand: 0.5 + 0.125 = 0.625,
-        // 0.25 + 0.5 = 0.75 — the SUM.
         assert_eq!(inner, Some(Vector::new(0.625, 0.75)));
-        // And explicitly NOT the innermost.
         assert_ne!(inner, Some(Vector::new(0.125, 0.5)));
-        // The outer scope is restored after the inner one closes.
         assert_eq!(outer_after_inner, Some(Vector::new(0.5, 0.25)));
     }
 
-    /// The value is exactly what a snapping widget needs to land on a device
-    /// pixel. A glyph at logical-x 12.0 under an ancestor fractional
-    /// translation of (0.5, 0.0) is actually rasterised at 12.5; flooring
-    /// `12.5 * scale` snaps to a real device column. Ignoring the ancestor
-    /// offset would floor 12.0 and drift by half a pixel — the exact blur the
-    /// snap exists to prevent.
+    // The fractional ancestor offset affects snapping at device scale.
     #[test]
     fn cumulative_translation_snaps_glyph_to_device_pixel() {
         let mut renderer = StackRenderer::new();
         let logical_glyph_x = 12.0_f32;
-        let scale = 2.0_f32; // e.g. a 2x HiDPI backing scale
+        let scale = 2.0_f32;
 
         let mut snapped_logical = None;
 
         renderer.with_translation(Vector::new(0.5, 0.0), |r| {
             let offset = r.current_transformation().translation().x;
-            // Absolute rasterised position of the glyph.
-            let device_x = logical_glyph_x + offset; // 12.5
+            let device_x = logical_glyph_x + offset;
             assert_eq!(device_x, 12.5);
-            // Snap to the device grid, then map back to logical space.
-            let snapped_device = (device_x * scale).floor(); // floor(25.0) = 25
-            snapped_logical = Some(snapped_device / scale - offset); // 25/2 - 0.5 = 12.0
+            let snapped_device = (device_x * scale).floor();
+            snapped_logical = Some(snapped_device / scale - offset);
         });
 
-        // The widget must draw at logical 12.0 to land on device pixel 25.
         assert_eq!(snapped_logical, Some(12.0));
     }
 }

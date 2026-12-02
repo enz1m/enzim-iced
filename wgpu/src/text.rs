@@ -317,9 +317,8 @@ impl Storage {
                 let shrank = group.atlas.statistics().shrinks != before_shrinks;
                 group.should_trim = false;
 
-                // Invalidate cached uploads when the atlas is shared by
-                // multiple uploads (glyph fighting) or when a shrink compacted
-                // live glyph UVs to new coordinates.
+                // Trimming can evict glyphs used by shared uploads or move live
+                // glyphs during compaction.
                 if !id.is_singleton() || shrank {
                     log::debug!(
                         "Invalidating text atlas: {id:?} \

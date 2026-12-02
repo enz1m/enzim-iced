@@ -499,7 +499,6 @@ where
     pub surface_error_at: Option<Instant>,
     pub renderer: P::Renderer,
     pub redraw_at: Option<Instant>,
-    /// When this window last drew, for the idle frame cap ([`crate::idle_cap`])
     pub idle_drawn_at: Option<Instant>,
     /// The last scene this window committed, and the viewport it was committed
     /// at (enzICED #2219).

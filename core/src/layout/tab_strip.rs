@@ -174,7 +174,6 @@ impl Specification {
     pub fn plan(&self, available: f32) -> Plan {
         let available = available.max(0.0);
         let trailing = self.trailing_width.filter(|width| available >= *width);
-        // Reserve the gap as well as the trailing control's width.
         let trailing_reserve = trailing.map_or(0.0, |width| width + self.gap);
         let mut plan = self.tab_area((available - trailing_reserve).max(0.0));
         let mut show_trailing = trailing.is_some();

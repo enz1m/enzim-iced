@@ -1,6 +1,5 @@
 // Modified by enzUI contributors. See FORK.md.
-//! Windows sharing one text atlas keep drawing the right glyphs after
-//! another window's frames evict their glyphs and shrink the atlas.
+//! Regression tests for shared text atlas eviction and compaction.
 
 use crate::core::renderer::{self, Renderer as _};
 use crate::core::text::{self, LineHeight, Paragraph as _, Wrapping};
@@ -108,12 +107,9 @@ fn viewport(size: Size, scale: f32) -> Viewport {
     )
 }
 
-/// How the first window presents.
 #[derive(Clone, Copy, Debug)]
 enum Present {
-    /// Painted again only where it changed, on a kept canvas.
     Damaged,
-    /// Painted in full, then presented again as a content-only frame.
     Reused,
 }
 
@@ -141,8 +137,7 @@ fn shrink_under(scale: f32, how: Present) {
     let window_viewport = viewport(WINDOW, scale);
     let window_size = window_viewport.physical_size();
 
-    // Another window grows the shared atlas past the eviction size in one
-    // frame, then draws a few small glyphs until the atlas shrinks.
+    // Large CJK glyphs grow the shared atlas beyond its eviction threshold.
     let other_size = Size::new(1024.0, 1024.0);
     let other_viewport = viewport(other_size, 1.0);
     let other_target = target(&engine, other_viewport.physical_size());
@@ -170,8 +165,6 @@ fn shrink_under(scale: f32, how: Present) {
         present(&mut other, Present::Reused, &other_target, &other_viewport);
     }
 
-    // From the first window's frame on, only eviction and the shrink change
-    // the atlas.
     let mut window = Renderer::new(engine.clone(), renderer::Settings::default());
     window.track_frame_damage(true);
     let kept = target(&engine, window_size);
@@ -190,9 +183,6 @@ fn shrink_under(scale: f32, how: Present) {
     assert!(shrunk.glyphs_evicted > 0);
     assert_eq!(shrunk.glyphs_rasterized, drawn.glyphs_rasterized);
 
-    // The first window shows its unchanged scene again: a damaged window
-    // paints it in full on a new canvas, a reused frame presents what it
-    // prepared before the shrink.
     match how {
         Present::Damaged => {
             window.release_frame_targets();
@@ -227,8 +217,7 @@ fn a_window_draws_the_same_text_after_another_shrinks_the_shared_atlas() {
     shrink_under(2.0, Present::Damaged);
 }
 
-/// Sabotage: leaving shrinks out of the text epoch presents the reused frame
-/// with glyph positions from before the shrink.
+// Compaction moves glyphs, invalidating the reused frame's texture coordinates.
 #[test]
 fn a_reused_frame_is_prepared_again_after_the_shared_atlas_shrinks() {
     shrink_under(1.0, Present::Reused);

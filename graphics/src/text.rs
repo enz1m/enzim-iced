@@ -551,10 +551,8 @@ impl FontSystem {
         Ok(())
     }
 
-    /// Points the generic sans-serif family (`Font::DEFAULT`) at `family`
-    /// and advances the [`version`](Self::version), so every paragraph
-    /// shapes again in the new face. Nothing changes when `family` is
-    /// already the sans-serif family.
+    /// Sets the family used by `Font::DEFAULT` and invalidates paragraph shaping
+    /// if the family changed.
     pub fn set_sans_serif_family(&mut self, family: &str) {
         if self.raw.db().family_name(&cosmic_text::Family::SansSerif) == family {
             return;

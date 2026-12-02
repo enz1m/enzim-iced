@@ -457,7 +457,6 @@ fn a_fixed_child_after_an_overflowing_label_keeps_its_extent() {
         "re-measured once with the badge reserved"
     );
 
-    // A fitting label needs only one measurement.
     let (bounds, measured_label) = run(50.0, 100.0);
     assert_eq!(bounds[0].width, 50.0);
     assert_eq!((bounds[1].x, bounds[1].width), (50.0, 20.0));
