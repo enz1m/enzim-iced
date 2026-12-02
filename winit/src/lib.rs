@@ -2976,6 +2976,9 @@ async fn run_instance<P>(
                                 &mut window_requests,
                             );
                             dispatch_widget_window_requests(id, &window.raw, window_requests);
+                            if window.state.finish_touch_batch() {
+                                window.request_redraw(window::RedrawRequest::NextFrame);
+                            }
 
                             window.record_stage(
                                 crate::graphics::presentation::FrameStage::Input,

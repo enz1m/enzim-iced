@@ -22,6 +22,9 @@ where
     viewport: Viewport,
     surface_version: u64,
     cursor_position: Option<winit::dpi::PhysicalPosition<f64>>,
+    /// A finger lifted in the batch being dispatched; a touch screen has no
+    /// cursor left to hover once it is handled.
+    touch_released: bool,
     modifiers: winit::keyboard::ModifiersState,
     caps_lock: bool,
     /// A Caps Lock change not yet reported as an event.
@@ -82,6 +85,7 @@ where
             viewport,
             surface_version: 0,
             cursor_position: None,
+            touch_released: false,
             modifiers: winit::keyboard::ModifiersState::default(),
             caps_lock: false,
             caps_lock_changed: false,
@@ -128,6 +132,17 @@ where
             })
             .map(mouse::Cursor::Available)
             .unwrap_or(mouse::Cursor::Unavailable)
+    }
+
+    /// Forgets the cursor if the dispatched batch lifted a finger, returning
+    /// whether a redraw is needed to clear hover styles.
+    pub fn finish_touch_batch(&mut self) -> bool {
+        if self.touch_released {
+            self.touch_released = false;
+            self.cursor_position = None;
+            return true;
+        }
+        false
     }
 
     pub fn modifiers(&self) -> winit::keyboard::ModifiersState {
@@ -193,11 +208,20 @@ where
                 );
                 self.surface_version += 1;
             }
-            WindowEvent::CursorMoved { position, .. }
-            | WindowEvent::Touch(Touch {
-                location: position, ..
+            WindowEvent::CursorMoved { position, .. } => {
+                self.cursor_position = Some(*position);
+                self.touch_released = false;
+            }
+            WindowEvent::Touch(Touch {
+                location: position,
+                phase,
+                ..
             }) => {
                 self.cursor_position = Some(*position);
+                self.touch_released = matches!(
+                    phase,
+                    winit::event::TouchPhase::Ended | winit::event::TouchPhase::Cancelled
+                );
             }
             WindowEvent::CursorLeft { .. } => {
                 self.cursor_position = None;
