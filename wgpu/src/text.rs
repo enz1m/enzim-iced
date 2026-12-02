@@ -312,16 +312,18 @@ impl Storage {
             if group.should_trim {
                 log::trace!("Trimming text atlas: {id:?}");
 
+                let before_shrinks = group.atlas.statistics().shrinks;
                 group.atlas.trim();
+                let shrank = group.atlas.statistics().shrinks != before_shrinks;
                 group.should_trim = false;
 
-                // We only need to worry about glyph fighting
-                // when the atlas may be shared by multiple
-                // uploads.
-                if !id.is_singleton() {
+                // Invalidate cached uploads when the atlas is shared by
+                // multiple uploads (glyph fighting) or when a shrink compacted
+                // live glyph UVs to new coordinates.
+                if !id.is_singleton() || shrank {
                     log::debug!(
                         "Invalidating text atlas: {id:?} \
-                        (uploads: {active_uploads})"
+                        (uploads: {active_uploads}, shrank: {shrank})"
                     );
 
                     group.version += 1;

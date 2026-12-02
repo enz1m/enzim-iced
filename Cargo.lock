@@ -1265,7 +1265,7 @@ checksum = "460fbee9c2c2f33933d720630a6a0bac33ba7053db5344fac858d4b8952d77d5"
 [[package]]
 name = "cryoglyph"
 version = "0.1.0"
-source = "git+https://github.com/enz1m/enzim-cryoglyph.git?rev=5d92c97a0e5911974377200f5be79a72d69599d2#5d92c97a0e5911974377200f5be79a72d69599d2"
+source = "git+https://github.com/enz1m/enzim-cryoglyph.git?rev=a00feff5bb6c22b34a22516159feeebbbbf44ede#a00feff5bb6c22b34a22516159feeebbbbf44ede"
 dependencies = [
  "cosmic-text",
  "etagere",

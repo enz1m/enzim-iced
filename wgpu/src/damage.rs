@@ -953,6 +953,9 @@ impl Canvas {
 }
 
 #[cfg(test)]
+mod atlas_shrink;
+
+#[cfg(test)]
 mod editor_frames;
 
 #[cfg(test)]
