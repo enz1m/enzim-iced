@@ -2563,7 +2563,10 @@ impl Renderer {
 
         self.quad.trim();
         self.triangle.trim();
-        self.text.trim();
+        {
+            let _submissions = self.engine.pause_submissions();
+            self.text.trim();
+        }
         #[cfg(any(feature = "svg", feature = "image"))]
         self.image.trim();
 
@@ -3660,6 +3663,7 @@ impl Renderer {
 
             if !layer.text.is_empty() {
                 let prepare_span = debug::prepare(debug::Primitive::Text);
+                let _submissions = self.engine.pause_submissions();
 
                 self.text.prepare(
                     &self.engine.text_pipeline,

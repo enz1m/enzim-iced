@@ -114,13 +114,20 @@ impl Engine {
     ) {
         // wgpu requires the shared queue to stay idle while it recreates a swapchain.
         let _submissions = self.submission_gate.lock();
-        if !self.device_lost() {
-            surface.configure(&self.device, configuration);
-        }
+        let _ = configure_surface(&self.device, surface, configuration, || self.device_lost());
+    }
+
+    /// Holds back queue submissions from other threads while text renders
+    /// through a library that submits atlas copies on its own.
+    pub(crate) fn pause_submissions(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.submission_gate.lock()
     }
 
     pub fn trim(&mut self) {
-        self.text_pipeline.trim();
+        {
+            let _submissions = self.submission_gate.lock();
+            self.text_pipeline.trim();
+        }
         self.trim_primitives();
     }
 
@@ -138,7 +145,7 @@ impl Engine {
 pub(crate) struct SubmissionGate(Arc<Mutex<()>>);
 
 impl SubmissionGate {
-    fn lock(&self) -> std::sync::MutexGuard<'_, ()> {
+    pub(crate) fn lock(&self) -> std::sync::MutexGuard<'_, ()> {
         self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -151,5 +158,97 @@ impl SubmissionGate {
     ) -> wgpu::SubmissionIndex {
         let _submission = self.lock();
         queue.submit([command])
+    }
+}
+
+/// How often a swapchain configuration that raced a submission is retried.
+const CONFIGURE_ATTEMPTS: usize = 3;
+
+/// Configures `surface`, retrying when wgpu reports that the queue did not
+/// drain, which happens when a submission from outside the gate races the
+/// configuration. A configuration that still fails is logged instead of
+/// tearing the application down; the next frame acquires an outdated surface
+/// and configures it again.
+pub(crate) fn configure_surface(
+    device: &wgpu::Device,
+    surface: &wgpu::Surface<'_>,
+    configuration: &wgpu::SurfaceConfiguration,
+    device_lost: impl Fn() -> bool,
+) -> bool {
+    for attempt in 1..=CONFIGURE_ATTEMPTS {
+        if device_lost() {
+            return false;
+        }
+        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        surface.configure(device, configuration);
+        // Native error scopes resolve as soon as they are popped.
+        match futures::FutureExt::now_or_never(scope.pop()).flatten() {
+            None => return true,
+            Some(error) => {
+                log::warn!("surface configuration attempt {attempt} failed: {error}");
+            }
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Engine;
+    use crate::graphics::{Antialiasing, Shell};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    fn engine() -> Option<Engine> {
+        pollster::block_on(async {
+            let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+                backends: wgpu::Backends::from_env().unwrap_or(wgpu::Backends::PRIMARY),
+                flags: wgpu::InstanceFlags::empty(),
+                ..wgpu::InstanceDescriptor::new_without_display_handle()
+            });
+            let adapter = instance
+                .request_adapter(&wgpu::RequestAdapterOptions::default())
+                .await
+                .ok()?;
+            let (device, queue) = adapter
+                .request_device(&wgpu::DeviceDescriptor::default())
+                .await
+                .ok()?;
+            Some(Engine::new(
+                &adapter,
+                device,
+                queue,
+                wgpu::TextureFormat::Rgba8Unorm,
+                Some(Antialiasing::MSAAx4),
+                Shell::headless(),
+            ))
+        })
+    }
+
+    #[test]
+    fn paused_submissions_wait_for_text_preparation() {
+        let Some(engine) = engine() else {
+            eprintln!("skipping: no adapter");
+            return;
+        };
+        let paused = engine.pause_submissions();
+        let (sent, submitted) = mpsc::channel();
+        let other = engine.clone();
+        let thread = std::thread::spawn(move || {
+            let encoder = other
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+            let _ = other.submit(encoder.finish());
+            sent.send(()).unwrap();
+        });
+        assert!(
+            submitted.recv_timeout(Duration::from_millis(200)).is_err(),
+            "a submission went through while text was being prepared"
+        );
+        drop(paused);
+        submitted
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the submission resumes once text preparation ends");
+        thread.join().unwrap();
     }
 }
