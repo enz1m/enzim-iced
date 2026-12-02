@@ -411,6 +411,174 @@ where
             .map_or(self.padding, |gutter| gutter.content_padding(self.padding))
     }
 
+    /// Whether the editor can scroll its own text by `lines` (positive is
+    /// down). An editor that grows with its text, or is at the edge it is
+    /// asked to scroll past, leaves the scroll to the view around it.
+    fn can_scroll(&self, lines: f32) -> bool {
+        let mut internal = self.content.0.borrow_mut();
+        if internal.editor.bounds().height >= i32::MAX as f32 {
+            return false;
+        }
+        let metrics = internal.editor.scroll_metrics();
+        let room = metrics.content.height - metrics.viewport.height;
+        if lines > 0.0 {
+            metrics.offset.y < room - 0.5
+        } else {
+            lines < 0.0 && metrics.offset.y > 0.5
+        }
+    }
+
+    /// Feeds a touch event to the editor's gesture.
+    fn touch(
+        &self,
+        state: &mut State<Highlighter>,
+        event: &touch::Event,
+        layout: Layout,
+        renderer: &Renderer,
+        shell: &mut Shell<'_, Message>,
+    ) {
+        let bounds = layout.bounds();
+        if let touch::Event::FingerPressed { position, .. } = event
+            && !bounds.contains(*position)
+            && !state.touch.is_active()
+        {
+            // A tap elsewhere unfocuses the editor, as a click does.
+            state.focus = None;
+            state.drag_click = None;
+            state.pending_drag = None;
+            state.edge_autoscroll_last = None;
+            return;
+        }
+        let step = state.touch.update(
+            event,
+            Instant::now(),
+            |position| bounds.contains(position),
+            // A finger moving up scrolls the text down.
+            |travel| travel.y.abs() >= travel.x.abs() && self.can_scroll(-travel.y),
+        );
+        self.touch_step(state, step, layout, renderer, shell);
+        if let Some(at) = state.touch.next_frame(Instant::now()) {
+            shell.request_redraw_at(at);
+        }
+    }
+
+    /// Applies what a touch gesture recognized.
+    fn touch_step(
+        &self,
+        state: &mut State<Highlighter>,
+        step: touch::gesture::Step,
+        layout: Layout,
+        renderer: &Renderer,
+        shell: &mut Shell<'_, Message>,
+    ) {
+        use touch::gesture::Step;
+
+        let Some(on_edit) = self.on_edit.as_ref() else {
+            return;
+        };
+        let padding = self.content_padding();
+        let origin = layout.bounds().position() + Vector::new(padding.left, padding.top);
+        let local = |position: Point| Point::new(position.x - origin.x, position.y - origin.y);
+
+        match step {
+            Step::None | Step::Declined | Step::Cancelled => {}
+            Step::Pressed(_) => {
+                // The press is the editor's; what it becomes shows on lift,
+                // after a long press, or once it moves.
+                shell.capture_event();
+            }
+            Step::PanStarted => {
+                state.touch_scroll = 0.0;
+                shell.capture_event();
+                shell.keep_touch();
+            }
+            Step::Pan(delta) | Step::Fling(delta) => {
+                let line_height = f32::from(
+                    self.line_height
+                        .to_absolute(self.text_size.unwrap_or_else(|| renderer.text_size())),
+                )
+                .max(1.0);
+                let lines = state.touch_scroll - delta.y / line_height;
+                if !self.can_scroll(lines) {
+                    state.touch_scroll = 0.0;
+                    state.touch.stop_fling();
+                } else {
+                    let whole = lines.trunc();
+                    state.touch_scroll = lines - whole;
+                    if whole != 0.0 {
+                        shell.publish(on_edit(Action::Scroll {
+                            lines: whole as i32,
+                        }));
+                    }
+                }
+                if matches!(step, Step::Pan(_)) {
+                    shell.capture_event();
+                    shell.keep_touch();
+                } else {
+                    shell.request_redraw();
+                }
+            }
+            Step::PanEnded => {
+                shell.capture_event();
+                if state.touch.is_flinging() {
+                    shell.request_redraw();
+                }
+            }
+            Step::Tap(position) => {
+                let click =
+                    mouse::Click::new(local(position), mouse::Button::Left, state.last_click);
+                let action = match click.kind() {
+                    mouse::click::Kind::Single => {
+                        Action::Click(click.position(), mouse::click::Kind::Single)
+                    }
+                    mouse::click::Kind::Double => Action::SelectWord,
+                    mouse::click::Kind::Triple => Action::SelectLine,
+                };
+                state.focus = Some(Focus::now());
+                state.last_click = Some(click);
+                state.drag_click = None;
+                state.pending_drag = None;
+                state.edge_autoscroll_last = None;
+                shell.publish(on_edit(action));
+                shell.capture_event();
+            }
+            Step::Held(position) => {
+                // A long press selects the word under the finger; moving on
+                // extends the selection from there.
+                let position = local(position);
+                state.focus = Some(Focus::now());
+                state.last_click = None;
+                state.drag_click = Some(mouse::click::Kind::Single);
+                state.pending_drag = None;
+                state.edge_autoscroll_last = None;
+                shell.publish(on_edit(Action::Click(position, mouse::click::Kind::Single)));
+                shell.publish(on_edit(Action::SelectWord));
+                shell.request_redraw();
+                shell.capture_event();
+            }
+            Step::HoldMoved(position) => {
+                state.pending_drag = Some(local(position));
+                shell.request_redraw();
+                shell.capture_event();
+                shell.keep_touch();
+            }
+            Step::HoldEnded(_) => {
+                // Apply the last move; a hold that never moved keeps its word.
+                if let Some(position) = state.pending_drag.take() {
+                    if let Some(on_drag_update) = self.on_drag_update.as_ref() {
+                        self.content.perform_pointer_action(Action::Drag(position));
+                        shell.publish(on_drag_update(self.content.cursor()));
+                    } else {
+                        shell.publish(on_edit(Action::Drag(position)));
+                    }
+                }
+                state.drag_click = None;
+                state.edge_autoscroll_last = None;
+                shell.capture_event();
+            }
+        }
+    }
+
     /// Sets the style class of the [`TextEditor`].
     #[cfg(feature = "advanced")]
     #[must_use]
@@ -767,6 +935,11 @@ pub struct State<Highlighter: text::Parser> {
     // enzICED: a press inside the selection, waiting to see whether it
     // becomes a drag of the selected text; see `text::selection_drag`.
     text_drag: Option<TextDrag>,
+    // A finger on the editor: a drag scrolls, a tap places the caret, a
+    // double tap selects a word and a long press starts a selection.
+    touch: touch::gesture::Gesture,
+    // Scroll a finger moved that is still short of a whole line.
+    touch_scroll: f32,
     // enzUI-ICED #1862 — held-edge autoscroll loop termination.
     //
     // The re-arm block above republishes an out-of-vertical-bounds pointer
@@ -899,6 +1072,8 @@ where
             drag_click: None,
             pending_drag: None,
             text_drag: None,
+            touch: touch::gesture::Gesture::default(),
+            touch_scroll: 0.0,
             edge_autoscroll_last: None,
             primary_offered: None,
             pasting_primary: false,
@@ -1015,6 +1190,11 @@ where
             }
         }
 
+        if let Event::Touch(touch_event) = event {
+            self.touch(state, touch_event, layout, renderer, shell);
+            return;
+        }
+
         match event {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Middle))
                 if clipboard::primary_paste_enabled() =>
@@ -1068,6 +1248,12 @@ where
                 }
             }
             Event::Window(window::Event::RedrawRequested(now)) => {
+                let step = state.touch.frame(*now);
+                self.touch_step(state, step, layout, renderer, shell);
+                if let Some(at) = state.touch.next_frame(*now) {
+                    shell.request_redraw_at(at);
+                }
+
                 // enzUI-ICED #1802: flush the late-latched drag endpoint
                 // immediately before paint. A raw CursorMoved can update
                 // winit's window cursor after the widget latched endpoint A
@@ -1896,27 +2082,6 @@ impl<Message> Update<Message> {
     ) -> Option<Self> {
         let binding = |binding| Some(Update::Binding(binding));
 
-        // Upstream iced #3442: a finger drives the editor exactly like the
-        // left button. The runtime already moves the cursor with the finger,
-        // so press, drag and release take the mouse paths below.
-        let touch = match event {
-            Event::Touch(touch::Event::FingerPressed { .. }) => Some(Event::Mouse(
-                mouse::Event::ButtonPressed(mouse::Button::Left),
-            )),
-            Event::Touch(touch::Event::FingerMoved { position, .. }) => {
-                Some(Event::Mouse(mouse::Event::CursorMoved {
-                    position: *position,
-                }))
-            }
-            Event::Touch(touch::Event::FingerLifted { .. } | touch::Event::FingerLost { .. }) => {
-                Some(Event::Mouse(mouse::Event::ButtonReleased(
-                    mouse::Button::Left,
-                )))
-            }
-            _ => None,
-        };
-        let event = touch.as_ref().unwrap_or(event);
-
         match event {
             Event::Mouse(event) => match event {
                 mouse::Event::ButtonPressed(mouse::Button::Left) => {
@@ -2164,6 +2329,8 @@ impl<H: text::Parser> widget::tree::Interactive for State<H> {
         self.edge_autoscroll_last = None;
         self.last_click = None;
         self.partial_scroll = 0.0;
+        self.touch.reset();
+        self.touch_scroll = 0.0;
     }
 }
 
