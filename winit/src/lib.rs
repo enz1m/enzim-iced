@@ -2480,6 +2480,10 @@ async fn run_instance<P>(
                         let Some((id, window)) = window_manager.get_mut_alias(window_id) else {
                             continue;
                         };
+                        // a tap that stays in a focused field enables its input method anew
+                        if let winit::event::WindowEvent::Touch(touch) = &window_event {
+                            window.note_touch(touch);
+                        }
 
                         // enzICED: a held button keeps the pointer in its
                         // window (see `pointer_hold`).

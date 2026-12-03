@@ -236,6 +236,8 @@ where
                 preedit: None,
                 ime_state: None,
                 ime_surrounding: None,
+                tap_start: None,
+                ime_reassert: false,
             },
         );
 
@@ -523,6 +525,12 @@ where
     ime_state: Option<(Rectangle, input_method::Purpose)>,
     /// The text around the cursor last told to the input method.
     ime_surrounding: Option<input_method::Surrounding>,
+    /// A finger down (its id and where), to tell a tap from a drag
+    tap_start: Option<(u64, winit::dpi::PhysicalPosition<f64>)>,
+    /// A tap just ended: if a field still holds the input method after it, the tap was into
+    /// that field, and the input method is enabled anew (a hidden on-screen keyboard comes
+    /// back; GTK and Qt do the same)
+    ime_reassert: bool,
 }
 
 impl<P, C> Window<P, C>
@@ -1752,7 +1760,30 @@ where
         }
     }
 
+    /// A touch on the window (see `ime_reassert`)
+    pub fn note_touch(&mut self, touch: &winit::event::Touch) {
+        use winit::event::TouchPhase;
+        match touch.phase {
+            TouchPhase::Started => self.tap_start = Some((touch.id, touch.location)),
+            TouchPhase::Ended => {
+                if let Some((id, at)) = self.tap_start.take()
+                    && id == touch.id
+                    && (at.x - touch.location.x).hypot(at.y - touch.location.y) < 24.0
+                {
+                    self.ime_reassert = true;
+                }
+            }
+            TouchPhase::Cancelled => self.tap_start = None,
+            TouchPhase::Moved => {}
+        }
+    }
+
     fn enable_ime(&mut self, cursor: Rectangle, purpose: input_method::Purpose) {
+        if std::mem::take(&mut self.ime_reassert) && self.ime_state.is_some() {
+            self.raw.set_ime_allowed(false);
+            self.ime_state = None;
+            self.ime_surrounding = None;
+        }
         if self.ime_state.is_none() {
             self.raw.set_ime_allowed(true);
         }
@@ -1786,6 +1817,7 @@ where
     }
 
     fn disable_ime(&mut self) {
+        self.ime_reassert = false;
         if self.ime_state.is_some() {
             self.raw.set_ime_allowed(false);
             self.ime_state = None;
