@@ -2249,4 +2249,154 @@ mod frames {
             }
         }
     }
+
+    /// A canvas slid by a track inside a retained clip, as a live chart
+    /// slides its plot, at unit scale.
+    ///
+    /// Sabotage: leave the slid segment out of the damage compared -- the
+    /// lane frames name nothing and the slide never reaches the present.
+    #[cfg(feature = "geometry")]
+    #[test]
+    fn a_slid_canvas_names_what_it_changed_for_the_present() {
+        slid_canvas_names_what_it_changed(false, 1.0);
+    }
+
+    /// The same chart inside a page recorded on its own while the window
+    /// is recorded (a page kept for a transition), at a fractional scale:
+    /// the window's scene still knows the chart's node.
+    ///
+    /// Sabotage: give a mark to the innermost recording only -- the window's
+    /// scene has no segment the track reaches and no lane frame changes.
+    #[cfg(feature = "geometry")]
+    #[test]
+    fn a_canvas_slid_inside_a_nested_recording_names_what_it_changed() {
+        slid_canvas_names_what_it_changed(true, 1.0);
+        slid_canvas_names_what_it_changed(true, 1.5);
+    }
+
+    /// Every lane frame of the slide changes pixels, names for the present
+    /// every pixel it changed, and paints what a full replay paints.
+    #[cfg(feature = "geometry")]
+    fn slid_canvas_names_what_it_changed(nested: bool, scale: f32) {
+        use crate::geometry::Geometry;
+        use crate::graphics::cache::Cached as _;
+        use crate::graphics::geometry::{Renderer as _, frame::Backend as _};
+
+        const CHART: NodeId = NodeId(51);
+        const PAGE: NodeId = NodeId(52);
+        let viewport = Viewport::with_physical_size(
+            SIZE,
+            renderer::Scale {
+                window: scale,
+                application: 1.0,
+            },
+        );
+        let window = Rectangle::with_size(viewport.logical_size());
+        let bounds = Rectangle::new(Point::new(40.0, 60.0), Size::new(200.0, 80.0));
+        let record = |renderer: &mut Renderer, offset: f32| {
+            renderer.reset(window);
+            assert!(renderer.start_recording(window));
+            quad(renderer, window, Color::from_rgb(0.1, 0.1, 0.12));
+            if nested {
+                renderer.mark_recording(PAGE);
+                assert!(renderer.start_recording(window));
+            }
+            let mut frame = renderer.new_frame(Rectangle::with_size(Size::new(
+                bounds.width + 20.0,
+                bounds.height,
+            )));
+            for i in 0..8 {
+                let x = 26.0 * i as f32;
+                frame.fill_rectangle(
+                    Point::new(x, 80.0 - 9.0 * i as f32),
+                    Size::new(13.0, 9.0 * i as f32),
+                    Color::from_rgb(0.2, 0.6, 0.9),
+                );
+            }
+            let cache = Geometry::cache(
+                frame.into_geometry(),
+                crate::graphics::cache::Group::unique(),
+                None,
+            );
+            let clip = bounds;
+            let retained = Rectangle::new(
+                Point::new(clip.x - 17.0, clip.y),
+                Size::new(clip.width + 34.0, clip.height),
+            );
+            renderer.with_layer_retained(clip, retained, |renderer| {
+                renderer.with_motion(CHART, Vector::new(offset, 0.0), |renderer| {
+                    renderer.with_translation(Vector::new(bounds.x, bounds.y), |renderer| {
+                        renderer.draw_geometry(Geometry::load(&cache));
+                    });
+                });
+            });
+            if nested {
+                let _page = renderer.finish_recording().expect("the page is recorded");
+                renderer.mark_recording(NodeId::STATIC);
+            }
+            renderer.finish_recording().expect("the chart is recorded")
+        };
+        let slide = |offset: f32| {
+            vec![Track {
+                translation: Vector::new(offset, 0.0),
+                ..Track::identity(CHART)
+            }]
+        };
+
+        let mut lane = renderer();
+        lane.track_damage(true);
+        let target = surface_texture(&lane);
+        let recording = record(&mut lane, 13.0);
+        lane.reset(window);
+        assert!(lane.replay_tracks(&recording, &slide(13.0)));
+        let _ = lane.present_damaged(Color::BLACK, &target, &viewport, false);
+        let _ = lane.take_present_damage();
+        let mut before = read(&lane, &target);
+        for offset in [8.8, 4.9, 2.0, 0.0] {
+            lane.reset(window);
+            assert!(lane.replay_tracks(&recording, &slide(offset)));
+            let _ = lane.present_damaged(Color::BLACK, &target, &viewport, false);
+            let named = lane.take_present_damage();
+            let after = read(&lane, &target);
+
+            let mut full = renderer();
+            full.track_damage(true);
+            full.reset(window);
+            assert!(full.replay_tracks(&recording, &slide(offset)));
+            let full_target = surface_texture(&full);
+            let _ = full.present_damaged(Color::BLACK, &full_target, &viewport, false);
+            let expected = read(&full, &full_target);
+            let (differing, _) = super::difference(SIZE.width, &after, &expected);
+            assert_eq!(
+                differing, 0,
+                "nested {nested} scale {scale} offset {offset}: {differing} pixels differ"
+            );
+
+            let (changed, _) = super::difference(SIZE.width, &before, &after);
+            assert!(
+                changed > 0,
+                "nested {nested} scale {scale} offset {offset}: the slide moved no pixel"
+            );
+            if let Some(named) = named {
+                let inside = |px: u32, py: u32| {
+                    named
+                        .iter()
+                        .any(|&[x, y, w, h]| px >= x && px < x + w && py >= y && py < y + h)
+                };
+                let width = SIZE.width;
+                let outside = (0..SIZE.height)
+                    .flat_map(|py| (0..width).map(move |px| (px, py)))
+                    .filter(|&(px, py)| {
+                        let at = ((py * width + px) * 4) as usize;
+                        before[at..at + 4] != after[at..at + 4] && !inside(px, py)
+                    })
+                    .count();
+                assert_eq!(
+                    outside, 0,
+                    "offset {offset}: pixels changed outside {named:?}"
+                );
+            }
+            before = after;
+        }
+    }
 }
