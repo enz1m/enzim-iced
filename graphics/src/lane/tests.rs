@@ -1119,3 +1119,28 @@ fn a_blocked_ui_thread_neither_stalls_nor_rewinds_an_owned_travel() {
     );
     assert_eq!(frames.last().unwrap().2, 1.0);
 }
+
+/// A live animation the UI thread presents, with no lane to carry it, asks
+/// for the next frame; one the lane carries, or a settled one, asks for
+/// nothing more than the frame requested.
+///
+/// Sabotage: keep the requested frame for a live animation the UI thread
+/// presents -- a software renderer's slide stands still until the next
+/// content frame.
+#[test]
+fn a_live_animation_no_lane_carries_is_drawn_every_frame() {
+    use crate::core::window::RedrawRequest;
+
+    let later = RedrawRequest::At(time::Instant::now() + std::time::Duration::from_secs(1));
+    assert_eq!(
+        ui_redraw(Plan::UiPresents, true, None),
+        Some(RedrawRequest::NextFrame)
+    );
+    assert_eq!(
+        ui_redraw(Plan::UiPresents, true, Some(later)),
+        Some(RedrawRequest::NextFrame)
+    );
+    assert_eq!(ui_redraw(Plan::UiPresents, false, Some(later)), Some(later));
+    assert_eq!(ui_redraw(Plan::HandOver, true, None), None);
+    assert_eq!(ui_redraw(Plan::LaneCommits, true, Some(later)), Some(later));
+}
