@@ -10,7 +10,7 @@ commit your application's Cargo.lock.
 | cosmic-text | https://github.com/enz1m/enzim-cosmic-text | `6643670aa62e85c9a4a1a6fcb0424b36e2285ee5` |
 | cryoglyph | https://github.com/enz1m/enzim-cryoglyph | `a00feff5bb6c22b34a22516159feeebbbbf44ede` |
 | winit | https://github.com/enz1m/enzim-winit | `405e1caca89357f6da20eafe7ed8abc686567092` |
-| AccessKit family | https://github.com/enz1m/enzim-accesskit | `853f04b9dd27a6768d1f20069a98a13d4d718dc0` |
+| AccessKit family | https://github.com/enz1m/enzim-accesskit | `955e1d09aa1f35e76dcf38fd589dcb5ba9f76d0d` |
 | zbus family | https://github.com/enz1m/enzim-zbus | `e182645b56d15e637bb6c8144f99ebfa7f900716` |
 
 The source dependency on softbuffer 0.4.8 is internal to this checkout, so its
