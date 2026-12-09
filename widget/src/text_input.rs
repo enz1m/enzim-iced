@@ -547,6 +547,11 @@ where
 
                 let click_position = cursor.position_over(layout.bounds());
 
+                state.touch_focus_origin = match (&event, click_position) {
+                    (Event::Touch(_), Some(at)) if !was_focused => Some(at),
+                    _ => None,
+                };
+
                 state.is_focused = if click_position.is_some() {
                     let now = Instant::now();
 
@@ -742,6 +747,20 @@ where
             | Event::Touch(touch::Event::FingerLifted { .. })
             | Event::Touch(touch::Event::FingerLost { .. }) => {
                 let state = state::<Renderer>(tree);
+                // enzUI mobile: the touch that focused the field was taken over (a scroll container
+                // claimed it as a drag): it wasn't a tap into the field, the focus goes again
+                if matches!(event, Event::Touch(touch::Event::FingerLost { .. }))
+                    && state.touch_focus_origin.take().is_some()
+                {
+                    state.is_focused = None;
+                    state.is_dragging = None;
+                    state.touch_select_all_at = None;
+                    shell.request_redraw();
+                    return;
+                }
+                if matches!(event, Event::Touch(_)) {
+                    state.touch_focus_origin = None;
+                }
                 // A press inside the selection that never moved is a click.
                 if let Some(Drag::Text { position, .. }) = state.is_dragging.take() {
                     state.cursor.move_to(position);
@@ -751,6 +770,20 @@ where
             Event::Mouse(mouse::Event::CursorMoved { position })
             | Event::Touch(touch::Event::FingerMoved { position, .. }) => {
                 let state = state::<Renderer>(tree);
+
+                // enzUI mobile: the touch that focused the field travels: it was a scroll that
+                // started on the field, not a tap into it; the focus (and the keyboard) goes again
+                if matches!(event, Event::Touch(_))
+                    && let Some(origin) = state.touch_focus_origin
+                    && origin.distance(*position) > TOUCH_SCROLL_SLOP
+                {
+                    state.touch_focus_origin = None;
+                    state.is_focused = None;
+                    state.is_dragging = None;
+                    state.touch_select_all_at = None;
+                    shell.request_redraw();
+                    return;
+                }
 
                 match state.is_dragging {
                     // The platform carries the selection: nothing to select.
@@ -1892,6 +1925,10 @@ pub struct State<P: text::Paragraph> {
     // enzUI mobile: when a touch press last selected everything on focus (the same tap's emulated
     // mouse click follows it, and would otherwise put the caret down and drop the selection)
     touch_select_all_at: Option<Instant>,
+    // enzUI mobile: where the touch that just focused this field went down; a finger that then
+    // travels (a scroll that began on the field) gives the focus back, so scrolling over a form
+    // doesn't open the keyboard
+    touch_focus_origin: Option<Point>,
     cursor: Cursor,
     keyboard_modifiers: keyboard::Modifiers,
     // The text last offered as the primary selection, so an unchanged
@@ -1974,6 +2011,7 @@ impl<P: text::Paragraph + Clone> Clone for State<P> {
             preedit: self.preedit.clone(),
             last_click: self.last_click,
             touch_select_all_at: self.touch_select_all_at,
+            touch_focus_origin: self.touch_focus_origin,
             cursor: self.cursor,
             keyboard_modifiers: self.keyboard_modifiers,
             primary_offered: self.primary_offered.clone(),
@@ -2655,3 +2693,6 @@ mod preference_tests {
         assert_eq!(caret_width(Some(1.0)), 1.0);
     }
 }
+
+/// How far a finger that just focused a field may travel before it counts as a scroll (logical px)
+const TOUCH_SCROLL_SLOP: f32 = 14.0;
