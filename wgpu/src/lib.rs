@@ -1829,6 +1829,10 @@ impl Renderer {
             if layers.is_empty() {
                 return;
             }
+        } else if clip.is_none() {
+            for layer in &mut layers {
+                layer.restore_drawn_clip();
+            }
         }
 
         let opacity = if opacity.is_finite() {
