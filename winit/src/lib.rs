@@ -4238,6 +4238,16 @@ fn run_action<'a, P, C>(
                     }
                 }
             }
+            system::Action::GetGraphics(channel) => {
+                if let Some(compositor) = compositor {
+                    let information = compositor.information();
+                    let _ = channel.send(system::Graphics {
+                        adapter: information.adapter,
+                        backend: information.backend,
+                        driver: information.device,
+                    });
+                }
+            }
             system::Action::GetTheme(channel) => {
                 let _ = channel.send(*system_theme);
             }

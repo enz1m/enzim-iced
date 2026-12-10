@@ -11,6 +11,10 @@ pub enum Action {
     /// Send available system information.
     GetInformation(oneshot::Sender<Information>),
 
+    /// Send what the window's renderer runs on (without the system scan of
+    /// `GetInformation`).
+    GetGraphics(oneshot::Sender<Graphics>),
+
     /// Send the current system theme mode.
     GetTheme(oneshot::Sender<theme::Mode>),
 
@@ -57,6 +61,23 @@ pub struct Information {
     pub graphics_backend: String,
     /// Model information for the active graphics adapter
     pub graphics_adapter: String,
+}
+
+/// What the window's renderer runs on: the graphics adapter, its backend and
+/// its driver, as the renderer reports them (not as configured).
+#[derive(Clone, Debug, Default)]
+pub struct Graphics {
+    /// The adapter's name, e.g. `Mali-G78` or `CPU` (software)
+    pub adapter: String,
+    /// The backend, e.g. `Vulkan` or `tiny-skia`
+    pub backend: String,
+    /// The driver's details (for wgpu: vendor, device, type, driver and driver info)
+    pub driver: String,
+}
+
+/// Returns what the window's renderer runs on.
+pub fn graphics() -> Task<Graphics> {
+    task::oneshot(|channel| crate::Action::System(Action::GetGraphics(channel)))
 }
 
 /// Returns available system information.

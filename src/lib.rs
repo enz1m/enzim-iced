@@ -643,7 +643,8 @@ pub mod mouse {
 pub mod system {
     //! Retrieve system information.
     pub use crate::runtime::system::{
-        reduced_motion, reduced_motion_changes, theme, theme_changes,
+        Graphics, graphics, reduced_motion, reduced_motion_changes, theme,
+        theme_changes,
     };
 
     #[cfg(feature = "sysinfo")]
