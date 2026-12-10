@@ -97,11 +97,14 @@ impl Compositor {
             .is_ok_and(|handle| matches!(handle.as_raw(), wgpu::rwh::RawDisplayHandle::Wayland(_)));
         let instance = wgpu::util::new_instance_with_webgpu_detection(wgpu::InstanceDescriptor {
             backends: settings.backends,
+            // (and wgpu's WGPU_* variables, e.g. WGPU_ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER for a
+            // driver without a Vulkan conformance version)
             flags: if cfg!(feature = "strict-assertions") {
                 wgpu::InstanceFlags::debugging()
             } else {
                 wgpu::InstanceFlags::empty()
-            },
+            }
+            .with_env(),
             ..wgpu::InstanceDescriptor::new_with_display_handle(Box::new(display))
         })
         .await;
