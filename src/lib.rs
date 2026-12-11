@@ -495,6 +495,7 @@ pub use iced_winit::accessibility;
 /// Declare a scope from an update with [`window::invalidate`] and observe what
 /// the runtime actually did with [`invalidation::instrumentation`].
 pub use iced_winit::invalidation;
+pub use iced_winit::keep_full_frame_rate;
 
 /// Opt-in per-window input-to-presentation observations.
 #[cfg(feature = "performance-observer")]

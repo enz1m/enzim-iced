@@ -191,6 +191,12 @@ fn take_startup_activation_from_env() -> Option<core::window::ActivationToken> {
     token
 }
 
+/// Keeps redraws at full rate for the idle cap's grace period (`ICED_IDLE_FPS`), as input does:
+/// for content that wants every frame though nobody touches the window, such as a playing video.
+pub fn keep_full_frame_rate() {
+    idle_cap::input(crate::core::time::Instant::now());
+}
+
 /// Runs a [`Program`] with the provided settings.
 pub fn run<P>(program: P) -> Result<(), Error>
 where
