@@ -1934,6 +1934,10 @@ mod frames {
             !window.unchanged_frame(Color::BLACK, &viewport),
             "a visible gradient"
         );
+        let shared = window.engine.quad_pipeline.clone();
+        assert!(!shared.has_gradient_pipeline());
+        let _ = window.present_damaged(Color::BLACK, &target, &viewport, false);
+        assert!(shared.has_gradient_pipeline());
     }
 
     /// A frame drawn by widgets that changed nothing needs no present at
