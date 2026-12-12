@@ -124,6 +124,7 @@ impl Renderer {
         let scale_factor = viewport.scale_factor();
         self.layers.flush();
 
+        let mut clip_mask = engine::ClipMask::new(clip_mask);
         for &damage_bounds in damage {
             let damage_bounds = damage_bounds * scale_factor;
 
@@ -186,7 +187,7 @@ impl Renderer {
                         &mut self.engine,
                         layer,
                         &mut target,
-                        clip_mask,
+                        &mut clip_mask,
                         scale_factor,
                         scaled_layer_bounds,
                         layer_bounds,
@@ -197,7 +198,7 @@ impl Renderer {
                         &mut self.engine,
                         layer,
                         pixels,
-                        clip_mask,
+                        &mut clip_mask,
                         scale_factor,
                         scaled_layer_bounds,
                         layer_bounds,
@@ -218,7 +219,7 @@ impl Renderer {
         engine: &mut Engine,
         layer: &Layer,
         pixels: &mut tiny_skia::PixmapMut<'_>,
-        clip_mask: &mut tiny_skia::Mask,
+        clip_mask: &mut engine::ClipMask<'_>,
         scale_factor: f32,
         scaled_layer_bounds: Rectangle,
         layer_bounds: Rectangle,
@@ -243,14 +244,7 @@ impl Renderer {
         let force_mask = rounded_clip.is_some();
 
         if let Some(radius) = rounded_clip {
-            engine::adjust_clip_mask_rounded(
-                clip_mask,
-                scaled_layer_bounds,
-                radius.into(),
-                damage_bounds,
-            );
-        } else {
-            engine::adjust_clip_mask(clip_mask, layer_bounds);
+            clip_mask.rounded(scaled_layer_bounds, radius.into(), damage_bounds);
         }
 
         if !layer.quads.is_empty() {
@@ -279,20 +273,6 @@ impl Renderer {
                     continue;
                 };
 
-                // A primitive group's rectangular sub-clip would overwrite a
-                // rounded layer mask. Re-install the rounded mask instead;
-                // `force_mask` then keeps it applied (#41 stage 3).
-                if let Some(radius) = rounded_clip {
-                    engine::adjust_clip_mask_rounded(
-                        clip_mask,
-                        scaled_layer_bounds,
-                        radius.into(),
-                        damage_bounds,
-                    );
-                } else {
-                    engine::adjust_clip_mask(clip_mask, group_bounds);
-                }
-
                 for primitive in group.as_slice() {
                     engine.draw_primitive(
                         primitive,
@@ -302,10 +282,6 @@ impl Renderer {
                         group_bounds,
                         force_mask,
                     );
-                }
-
-                if rounded_clip.is_none() {
-                    engine::adjust_clip_mask(clip_mask, layer_bounds);
                 }
             }
 
