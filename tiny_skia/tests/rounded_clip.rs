@@ -766,3 +766,58 @@ fn empty_nested_intersection_paints_nothing() {
         "a disjoint nested clip became effectively unclipped"
     );
 }
+
+#[test]
+fn partial_shadow_repaint_matches_full_render_inside_damage() {
+    let full = Rectangle::with_size(Size::new(W as f32, H as f32));
+    let render = |damage| {
+        let mut renderer = Renderer::new(Settings::default());
+        let viewport = Viewport::with_physical_size(Size::new(W, H), Scale::default());
+        renderer.start_layer_rounded(full, border::Radius::new(37.0));
+        renderer.fill_quad(
+            Quad {
+                bounds: Rectangle {
+                    x: 5.5,
+                    y: 7.25,
+                    width: 170.0,
+                    height: 141.0,
+                },
+                border: Border::default().rounded(border::Radius {
+                    top_left: 9.0,
+                    top_right: 24.0,
+                    bottom_right: 2.0,
+                    bottom_left: 16.0,
+                }),
+                shadow: Shadow {
+                    color: CHILD,
+                    offset: iced_tiny_skia::core::Vector::new(-3.0, 4.5),
+                    blur_radius: 12.0,
+                },
+                snap: false,
+            },
+            Background::Color(Color::TRANSPARENT),
+        );
+        renderer.end_layer();
+        let mut pixels = tiny_skia::Pixmap::new(W, H).unwrap();
+        let mut mask = tiny_skia::Mask::new(W, H).unwrap();
+        renderer.draw(&mut pixels.as_mut(), &mut mask, &viewport, &[damage], BG);
+        pixels
+    };
+    let reference = render(full);
+    let partial = render(Rectangle {
+        x: 12.0,
+        y: 6.0,
+        width: 152.0,
+        height: 148.0,
+    });
+    assert!(reference.pixel(90, 90).unwrap().red() > 0);
+    for y in 0..H {
+        for x in 0..W {
+            if (12..164).contains(&x) && (6..154).contains(&y) {
+                assert_eq!(partial.pixel(x, y), reference.pixel(x, y), "at {x}, {y}");
+            } else {
+                assert_eq!(partial.pixel(x, y).unwrap().alpha(), 0);
+            }
+        }
+    }
+}
