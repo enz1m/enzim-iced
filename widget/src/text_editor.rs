@@ -1797,6 +1797,7 @@ where
             placeholder: self
                 .placeholder
                 .as_ref()
+                .filter(|_| !is_composing(state.focus.as_ref(), state.preedit.as_ref()))
                 .map(|value| std::borrow::Cow::Borrowed(value.as_ref())),
             font,
             size: self.text_size.unwrap_or_else(|| renderer.text_size()),
@@ -2334,8 +2335,13 @@ impl<H: text::Parser> widget::tree::Interactive for State<H> {
     }
 }
 
+fn is_composing(focus: Option<&Focus>, preedit: Option<&input_method::Preedit>) -> bool {
+    focus.is_some_and(|focus| focus.is_window_focused)
+        && preedit.is_some_and(|preedit| !preedit.content.is_empty())
+}
+
 #[cfg(test)]
-mod blink_tests {
+mod tests {
     use super::*;
 
     fn focus_after(elapsed: Duration) -> Focus {
@@ -2345,6 +2351,19 @@ mod blink_tests {
             now: updated_at + elapsed,
             is_window_focused: true,
         }
+    }
+
+    #[test]
+    fn only_visible_composition_suppresses_the_placeholder() {
+        let mut focus = Focus::now();
+        let mut preedit = input_method::Preedit::new();
+        assert!(!is_composing(Some(&focus), Some(&preedit)));
+        preedit.content.push_str("にほん");
+        assert!(is_composing(Some(&focus), Some(&preedit)));
+        assert!(!is_composing(Some(&focus), None));
+        assert!(!is_composing(None, Some(&preedit)));
+        focus.is_window_focused = false;
+        assert!(!is_composing(Some(&focus), Some(&preedit)));
     }
 
     /// The caret blinks for ten seconds after the last caret activity, its
