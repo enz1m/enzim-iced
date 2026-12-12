@@ -576,28 +576,29 @@ impl Engine {
                     return;
                 };
 
-                // enzICED #41: a rounded layer clip is carried in `_clip_mask`
-                // already; do not flatten it back to a rectangle here.
-                let mask = _clip_mask.get(clip_bounds, _force_mask);
-
-                // The image's own radius rounds its visible bounds, clamped
-                // to half their shorter side, as the GPU path does (#3448).
+                // A framebuffer-sized clip is already enforced by the destination.
+                // Keep both layer and image rounding, even for full-screen images.
                 let radius: [f32; 4] = image.border_radius.into();
                 let visible = *local_clip_bounds;
-                let rounded = (radius.iter().any(|r| *r > 0.0)
-                    && visible.width > 0.0
-                    && visible.height > 0.0)
-                    .then(|| {
-                        let limit = visible.width.min(visible.height) / 2.0;
-                        let mut mask = mask.clone();
-                        mask.intersect_path(
-                            &rounded_rectangle(visible, radius.map(|r| r.min(limit))),
-                            tiny_skia::FillRule::Winding,
-                            true,
-                            into_transform(_transformation),
-                        );
-                        mask
-                    });
+                let round_image =
+                    radius.iter().any(|r| *r > 0.0) && visible.width > 0.0 && visible.height > 0.0;
+                let full_clip = clip_bounds.x <= 0.0
+                    && clip_bounds.y <= 0.0
+                    && clip_bounds.x + clip_bounds.width >= _pixels.width() as f32
+                    && clip_bounds.y + clip_bounds.height >= _pixels.height() as f32;
+                let mask = (_force_mask || round_image || !full_clip)
+                    .then(|| _clip_mask.get(clip_bounds, _force_mask));
+                let rounded = round_image.then(|| {
+                    let limit = visible.width.min(visible.height) / 2.0;
+                    let mut mask = mask.expect("rounded image clip").clone();
+                    mask.intersect_path(
+                        &rounded_rectangle(visible, radius.map(|r| r.min(limit))),
+                        tiny_skia::FillRule::Winding,
+                        true,
+                        into_transform(_transformation),
+                    );
+                    mask
+                });
 
                 let center = bounds.center();
                 let radians = f32::from(image.rotation);
@@ -615,7 +616,7 @@ impl Engine {
                     image.opacity,
                     _pixels,
                     transform,
-                    Some(rounded.as_ref().unwrap_or(mask)),
+                    rounded.as_ref().or(mask),
                 );
             }
             #[cfg(feature = "svg")]

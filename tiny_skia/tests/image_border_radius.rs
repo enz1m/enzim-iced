@@ -58,3 +58,31 @@ fn a_round_avatar_leaves_its_corners_to_the_background() {
         }
     }
 }
+
+#[test]
+fn full_image_then_partial_repaint_respects_the_new_clip() {
+    let mut renderer = Renderer::new(Settings::default());
+    let viewport = Viewport::with_physical_size(
+        Size::new(8, 8),
+        Scale {
+            window: 1.0,
+            application: 1.0,
+        },
+    );
+    let full = Rectangle::with_size(viewport.logical_size());
+    let mut pixels = tiny_skia::Pixmap::new(8, 8).unwrap();
+    let mut mask = tiny_skia::Mask::new(8, 8).unwrap();
+    let image = Image::new(Handle::from_rgba(1, 1, vec![255, 0, 0, 255]));
+    renderer.draw_image(image, full, full);
+    renderer.draw(&mut pixels.as_mut(), &mut mask, &viewport, &[full], BG);
+    let red = pixels.pixel(0, 0).unwrap();
+    assert_eq!(red.blue(), 255);
+    let mut transparent = Image::new(Handle::from_rgba(1, 1, vec![0, 255, 0, 255]));
+    transparent.opacity = 0.0;
+    renderer.draw_image(transparent, full, full);
+    pixels.fill(tiny_skia::Color::BLACK);
+    let damage = Rectangle::new([2.0, 2.0].into(), Size::new(4.0, 4.0));
+    renderer.draw(&mut pixels.as_mut(), &mut mask, &viewport, &[damage], BG);
+    assert_eq!(pixels.pixel(2, 2).unwrap(), red);
+    assert_eq!(pixels.pixel(1, 2).unwrap().blue(), 0);
+}

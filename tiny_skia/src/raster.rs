@@ -50,6 +50,11 @@ impl Pipeline {
             return;
         };
 
+        // Keep the decoded image warm across the transparent endpoint of a fade.
+        if opacity == 0.0 {
+            return;
+        }
+
         let width_scale = bounds.width / image.width() as f32;
         let height_scale = bounds.height / image.height() as f32;
 
