@@ -2382,9 +2382,22 @@ fn selection_regions(
             if y >= viewport_height {
                 break;
             }
-            if y + height > 0.0 {
-                let (x, width) = row_extent(row, from, to);
-                if width > 0.0 {
+            if y + height > 0.0 && from < to {
+                // A logical range can cover disjoint spans in visual glyph order.
+                for span in row.glyphs.split(|g| g.end <= from || g.start >= to) {
+                    let Some(first) = span.first() else {
+                        continue;
+                    };
+                    let mut x = first.x;
+                    let mut right = first.x + first.w;
+                    for glyph in &span[1..] {
+                        x = x.min(glyph.x);
+                        right = right.max(glyph.x + glyph.w);
+                    }
+                    let width = right - x;
+                    if width <= 0.0 {
+                        continue;
+                    }
                     // Below the space a row skipped to clear an exclusion.
                     regions.push(
                         Rectangle {
@@ -2406,50 +2419,6 @@ fn selection_regions(
     instrument::selection_quads(regions.len());
 
     regions
-}
-
-/// The `(x, width)` of the `from..to` byte range on one laid-out row.
-fn row_extent(visual_line: &cosmic_text::LayoutLine, from: usize, to: usize) -> (f32, f32) {
-    let start = visual_line
-        .glyphs
-        .first()
-        .map(|glyph| glyph.start)
-        .unwrap_or(0);
-    let end = visual_line
-        .glyphs
-        .last()
-        .map(|glyph| glyph.end)
-        .unwrap_or(0);
-
-    let range = start.max(from)..end.min(to);
-
-    // Every extent below is measured from the row's own origin, so a selection
-    // rectangle and a background run sit under the glyphs they cover on an
-    // aligned row instead of at the column's leading edge.
-    let origin = visual_line.align_offset;
-
-    if range.is_empty() {
-        (0.0, 0.0)
-    } else if range.start == start && range.end == end {
-        (origin, visual_line.w)
-    } else {
-        let first_glyph = visual_line
-            .glyphs
-            .iter()
-            .position(|glyph| range.start <= glyph.start)
-            .unwrap_or(0);
-
-        let mut glyphs = visual_line.glyphs.iter();
-
-        let x: f32 = glyphs.by_ref().take(first_glyph).map(|glyph| glyph.w).sum();
-
-        let width: f32 = glyphs
-            .take_while(|glyph| range.end > glyph.start)
-            .map(|glyph| glyph.w)
-            .sum();
-
-        (x + origin, width)
-    }
 }
 
 fn to_motion(motion: Motion) -> cosmic_text::Motion {
@@ -3916,6 +3885,44 @@ mod tests {
             centred_caret > left_caret,
             "the caret must move with the glyphs: {centred_caret} vs {left_caret}"
         );
+    }
+
+    #[test]
+    fn bidi_selection_covers_only_the_selected_visual_clusters() {
+        for (text, selected) in [
+            ("abc אבג 123 مرحبا xyz", "حبا xyz"),
+            ("שלום עולם", "לום"),
+            ("abc אבג xyz", "bc אב"),
+        ] {
+            let mut editor = Editor::with_text(text);
+            layout(&mut editor, 600.0);
+            let start = text.find(selected).unwrap();
+            let end = start + selected.len();
+            let spans = editor.highlight_ranges(&[(
+                editor::Position {
+                    line: 0,
+                    index: start,
+                },
+                editor::Position {
+                    line: 0,
+                    index: end,
+                },
+            )]);
+            let internal = editor.internal();
+            let buffer = buffer_from_editor(&internal.editor);
+            let run = buffer.layout_runs().next().unwrap();
+            assert!(!spans[0].is_empty());
+            for glyph in run.glyphs.iter().filter(|g| g.w > 0.0) {
+                let x = (glyph.x + glyph.w / 2.0) / internal.hint_factor;
+                assert_eq!(
+                    spans[0].iter().any(|r| r.x <= x && x < r.x + r.width),
+                    glyph.start < end && glyph.end > start,
+                    "{text} at byte {}: {:?}",
+                    glyph.start,
+                    spans[0]
+                );
+            }
+        }
     }
 
     #[test]
