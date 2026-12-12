@@ -331,6 +331,21 @@ pub fn plan(conditions: Conditions) -> Plan {
     Plan::UiPresents
 }
 
+/// The frame the UI thread asks for after presenting under `plan`: a live
+/// animation that no lane carries is drawn by the UI thread on every frame,
+/// or its node stands still until something else asks for one.
+pub fn ui_redraw(
+    plan: Plan,
+    live_animation: bool,
+    requested: Option<crate::core::window::RedrawRequest>,
+) -> Option<crate::core::window::RedrawRequest> {
+    if live_animation && plan == Plan::UiPresents {
+        Some(crate::core::window::RedrawRequest::NextFrame)
+    } else {
+        requested
+    }
+}
+
 /// Why the lane stopped owning the surface.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Stop {

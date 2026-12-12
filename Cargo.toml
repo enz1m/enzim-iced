@@ -192,8 +192,8 @@ keywords = ["gui", "ui", "graphics", "interface", "widgets"]
 rust-version = "1.93"
 
 [workspace.dependencies]
-accesskit = { version = "0.25", git = "https://github.com/enz1m/enzim-accesskit.git", rev = "853f04b9dd27a6768d1f20069a98a13d4d718dc0" }
-accesskit_winit = { git = "https://github.com/enz1m/enzim-accesskit.git", rev = "853f04b9dd27a6768d1f20069a98a13d4d718dc0", version = "0.34", default-features = false, features = ["accesskit_unix", "tokio", "rwh_06"] }
+accesskit = { version = "0.25", git = "https://github.com/enz1m/enzim-accesskit.git", rev = "1ae742395b45ddcf96cdbf5038e7e792ce7e77aa" }
+accesskit_winit = { git = "https://github.com/enz1m/enzim-accesskit.git", rev = "1ae742395b45ddcf96cdbf5038e7e792ce7e77aa", version = "0.34", default-features = false, features = ["accesskit_unix", "tokio", "rwh_06"] }
 iced = { version = "0.15.0-dev", path = "." }
 iced_beacon = { version = "0.15.0-dev", path = "beacon" }
 iced_core = { version = "0.15.0-dev", path = "core" }

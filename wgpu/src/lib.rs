@@ -1065,6 +1065,31 @@ impl Renderer {
         // `push_clip` has already created the scope's own layer and advanced
         // the active count past it, so the recorded range starts one back.
         let start = self.layers.active_len().saturating_sub(1);
+        // A nested recording starts inside the nodes enclosing it, so the
+        // marks both recordings take leave them at the same node depth.
+        let (path, bases, baselines, origins) =
+            self.recordings
+                .last()
+                .map_or_else(Default::default, |outer| {
+                    let enclosing = |node: &u64| outer.path.iter().any(|path| path.0 == *node);
+                    (
+                        outer.path.clone(),
+                        outer.bases.clone(),
+                        outer
+                            .baselines
+                            .iter()
+                            .filter(|(node, _)| enclosing(node))
+                            .copied()
+                            .collect(),
+                        outer
+                            .origins
+                            .iter()
+                            .filter(|(node, _)| enclosing(node))
+                            .copied()
+                            .collect(),
+                    )
+                });
+        let clip_depth = path.len();
         self.recordings.push(Recording {
             recorder,
             fixed_layout_quads: 0,
@@ -1073,20 +1098,20 @@ impl Renderer {
             bounds,
             presentation: None,
             node_clips: Vec::new(),
-            baselines: Vec::new(),
-            origins: Vec::new(),
+            baselines,
+            origins,
             owned_quads: std::collections::BTreeMap::new(),
             editors: std::collections::BTreeMap::new(),
             scrolls: std::collections::BTreeMap::new(),
             media: std::collections::BTreeMap::new(),
-            path: Vec::new(),
+            path,
             base: self.active_alpha_groups.len(),
-            bases: Vec::new(),
+            bases,
             clip: self
                 .layers
                 .clip_bounds_at(start)
                 .unwrap_or(Rectangle::INFINITE),
-            clip_depth: 0,
+            clip_depth,
             segments: Vec::new(),
             unretainable: false,
         });
@@ -1803,6 +1828,10 @@ impl Renderer {
 
             if layers.is_empty() {
                 return;
+            }
+        } else if clip.is_none() {
+            for layer in &mut layers {
+                layer.restore_drawn_clip();
             }
         }
 
@@ -5606,7 +5635,7 @@ impl core::Renderer for Renderer {
         if node == core::renderer::NodeId::STATIC {
             return;
         }
-        if let Some(recording) = self.recordings.last_mut() {
+        for recording in &mut self.recordings {
             recording.baselines.push((node.0, baseline));
         }
     }
@@ -5635,52 +5664,52 @@ impl core::Renderer for Renderer {
         let end = self.layers.active_len();
         let depth = self.active_alpha_groups.len();
         let transformation = self.layers.transformation();
-        let recording = self
-            .recordings
-            .last_mut()
-            .expect("recording presence was checked before flushing");
-        if node != core::renderer::NodeId::STATIC {
-            recording.origins.push((node.0, transformation));
-        }
+        // Every open recording takes the mark: a nested recording (a page kept
+        // for a transition) must not hide its nodes from the enclosing scene.
+        for recording in &mut self.recordings {
+            if node != core::renderer::NodeId::STATIC {
+                recording.origins.push((node.0, transformation));
+            }
 
-        let layers = self.layers.capture(recording.start..end);
+            let layers = self.layers.capture(recording.start..end);
 
-        if !layers.is_empty() {
-            // Retention is what makes the scene outlive the frame: a captured
-            // layer still holding a weak paragraph reference would paint a
-            // blank strip once the recording widget's paragraph went away
-            // (enzICED #2219). `retain` is fail-closed, so a subtree that
-            // cannot be owned poisons the recording instead of shipping paint
-            // that can vanish.
-            match retain_layers(layers) {
-                Ok(layers) => recording.segments.push(Segment {
-                    path: recording.path.clone(),
-                    base: recording.base,
-                    clip: recording.clip,
-                    clip_depth: recording.clip_depth,
-                    layers,
-                }),
-                Err(error) => {
-                    recording.unretainable = true;
-                    self.presentation_refusal = Some(error);
+            if !layers.is_empty() {
+                // Retention is what makes the scene outlive the frame: a captured
+                // layer still holding a weak paragraph reference would paint a
+                // blank strip once the recording widget's paragraph went away
+                // (enzICED #2219). `retain` is fail-closed, so a subtree that
+                // cannot be owned poisons the recording instead of shipping paint
+                // that can vanish.
+                match retain_layers(layers) {
+                    Ok(layers) => recording.segments.push(Segment {
+                        path: recording.path.clone(),
+                        base: recording.base,
+                        clip: recording.clip,
+                        clip_depth: recording.clip_depth,
+                        layers,
+                    }),
+                    Err(error) => {
+                        recording.unretainable = true;
+                        self.presentation_refusal = Some(error);
+                    }
                 }
             }
-        }
 
-        // `STATIC` means "leave the node I am in", which for a nested effect is
-        // a return to its PARENT, not a collapse to static content. Without the
-        // stack, an inner effect would drop everything its parent painted after
-        // it into unaddressable static content (#2219).
-        if node == core::renderer::NodeId::STATIC {
-            let _ = recording.path.pop();
-            recording.base = recording.bases.pop().unwrap_or(0);
-        } else {
-            recording.bases.push(recording.base);
-            recording.path.push(node);
-            recording.base = depth;
-        }
+            // `STATIC` means "leave the node I am in", which for a nested effect is
+            // a return to its PARENT, not a collapse to static content. Without the
+            // stack, an inner effect would drop everything its parent painted after
+            // it into unaddressable static content (#2219).
+            if node == core::renderer::NodeId::STATIC {
+                let _ = recording.path.pop();
+                recording.base = recording.bases.pop().unwrap_or(0);
+            } else {
+                recording.bases.push(recording.base);
+                recording.path.push(node);
+                recording.base = depth;
+            }
 
-        recording.start = end;
+            recording.start = end;
+        }
 
         // Later primitives must not merge back into the layer that just closed
         // a segment, or they would be captured twice.
@@ -5698,7 +5727,7 @@ impl core::Renderer for Renderer {
             .unwrap_or(Rectangle::INFINITE);
 
         let clip_depth = self.layer_scopes.last().map_or(0, |scope| scope.depth);
-        if let Some(recording) = self.recordings.last_mut() {
+        for recording in &mut self.recordings {
             recording.clip = clip;
             recording.clip_depth = clip_depth.min(recording.path.len());
             if recording.presentation.is_some() && node != core::renderer::NodeId::STATIC {

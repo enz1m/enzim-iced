@@ -13,6 +13,7 @@ use bytemuck::{Pod, Zeroable};
 
 use std::cell::Cell;
 use std::mem;
+use std::sync::{Arc, OnceLock};
 
 /// The smallest instance capacity a quad sublayer is allocated with.
 ///
@@ -139,7 +140,8 @@ pub struct Quad {
 #[derive(Debug, Clone)]
 pub struct Pipeline {
     solid: solid::Pipeline,
-    gradient: gradient::Pipeline,
+    gradient: Arc<OnceLock<gradient::Pipeline>>,
+    format: wgpu::TextureFormat,
     constant_layout: wgpu::BindGroupLayout,
 }
 
@@ -208,6 +210,12 @@ impl State {
         scale: f32,
         clip: ClipRegion,
     ) {
+        if !quads.gradients.is_empty() {
+            let _ = pipeline.gradient.get_or_init(|| {
+                gradient::Pipeline::new(device, pipeline.format, &pipeline.constant_layout)
+            });
+        }
+
         if self.layers.len() <= self.prepare_layer {
             self.layers
                 .push(Layer::new(device, &pipeline.constant_layout));
@@ -264,12 +272,16 @@ impl State {
                     }
                     Kind::Gradient => {
                         if let Some(gradient) = &layer.gradient {
-                            pipeline.gradient.render(
-                                render_pass,
-                                &layer.constants,
-                                gradient,
-                                gradient_offset..(gradient_offset + count),
-                            );
+                            pipeline
+                                .gradient
+                                .get()
+                                .expect("gradient batch was prepared")
+                                .render(
+                                    render_pass,
+                                    &layer.constants,
+                                    gradient,
+                                    gradient_offset..(gradient_offset + count),
+                                );
 
                             self.draw_calls.set(self.draw_calls.get() + 1);
                             self.bind_group_changes
@@ -321,6 +333,11 @@ impl State {
 }
 
 impl Pipeline {
+    #[cfg(test)]
+    pub(crate) fn has_gradient_pipeline(&self) -> bool {
+        self.gradient.get().is_some()
+    }
+
     pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Pipeline {
         let constant_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("iced_wgpu::quad uniforms layout"),
@@ -342,7 +359,8 @@ impl Pipeline {
 
         Self {
             solid: solid::Pipeline::new(device, format, &constant_layout),
-            gradient: gradient::Pipeline::new(device, format, &constant_layout),
+            gradient: Arc::new(OnceLock::new()),
+            format,
             constant_layout,
         }
     }

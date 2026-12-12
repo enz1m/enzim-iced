@@ -69,6 +69,9 @@ pub struct Layer {
     enclosing_depth: usize,
     /// Rounded radius paired with `retained_bounds`.
     retained_clip_radius: Option<border::Radius>,
+    /// The clip a captured copy was drawn with, before `retained_bounds`
+    /// replaced it.
+    drawn_clip: Option<(Rectangle, Option<border::Radius>)>,
     /// Rounded clip radius for this layer, in the layer's own (post-transform)
     /// coordinate space (enzICED #41 stage 2). `None` means a plain
     /// rectangular clip (the historical behaviour).
@@ -144,6 +147,7 @@ impl Layer {
             enclosing_clip,
             enclosing_depth,
             retained_clip_radius,
+            drawn_clip,
             clip_radius,
             alpha_groups,
             clip_group,
@@ -194,6 +198,10 @@ impl Layer {
         state.option(*enclosing_clip, PaintHasher::rectangle);
         state.usize(*enclosing_depth);
         state.option(*retained_clip_radius, PaintHasher::radius);
+        state.option(*drawn_clip, |state, (bounds, radius)| {
+            state.rectangle(bounds);
+            state.option(radius, PaintHasher::radius);
+        });
         state.option(*clip_radius, PaintHasher::radius);
         state.usize(alpha_groups.len());
         for group in alpha_groups {
@@ -986,6 +994,7 @@ impl Layer {
 
         let mut retained = self.clone();
         // Only the captured copy promotes retained bounds; live drawing keeps its own clip.
+        retained.drawn_clip = Some((retained.bounds, retained.clip_radius));
         retained.bounds = retained.retained_bounds;
         retained.clip_radius = retained.retained_clip_radius;
         for group in &mut retained.alpha_groups {
@@ -1017,6 +1026,21 @@ impl Layer {
             text::Item::Group { text, .. } => owned(text),
             text::Item::Cached { .. } => true,
         }) && owned(&self.pending_text)
+    }
+
+    /// Restores the clip a captured layer was drawn with, for a replay that
+    /// neither moves it nor clips it anew: only travel or a clip track can
+    /// reveal the ink kept past that clip.
+    ///
+    /// Presentation, layout and owned scroll clips keep their replay bounds.
+    pub(crate) fn restore_drawn_clip(&mut self) {
+        if self.clip_path.is_some() || self.presentation_clip.is_some() || self.fixed_replay_clip {
+            return;
+        }
+        if let Some((bounds, radius)) = self.drawn_clip {
+            self.bounds = bounds;
+            self.clip_radius = radius;
+        }
     }
 
     /// Translates retained primitives; uniform scale remains a compositor operation.
@@ -1284,6 +1308,7 @@ impl graphics::Layer for Layer {
             && self.fixed_replay_clip == other.fixed_replay_clip
             && self.enclosing_clip == other.enclosing_clip
             && self.retained_clip_radius == other.retained_clip_radius
+            && self.drawn_clip == other.drawn_clip
             && self.clip_radius == other.clip_radius
     }
 
@@ -1342,6 +1367,7 @@ impl Default for Layer {
             enclosing_clip: None,
             enclosing_depth: 0,
             retained_clip_radius: None,
+            drawn_clip: None,
             clip_radius: None,
             alpha_groups: Vec::new(),
             clip_group: None,

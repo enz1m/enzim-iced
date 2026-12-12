@@ -2192,6 +2192,8 @@ async fn run_instance<P>(
                             continue 'next_event;
                         }
 
+                        let requested_redraw =
+                            graphics::lane::ui_redraw(plan, live_animation, requested_redraw);
                         let handover_scene = window.replayable_scene(scene_size).cloned();
                         let result = layout_ownership::finish_frame(
                             &mut (&mut *window, &mut *current_compositor),
