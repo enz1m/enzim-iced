@@ -19,6 +19,15 @@ use crate::graphics::color;
 
 use std::sync::Arc;
 
+/// Multi-window clients with small icon sets can avoid a 16 MiB minimum
+/// per renderer. Keep large, independently uploaded raster textures unchanged.
+fn shared_size(value: Option<&str>) -> u32 {
+    value
+        .and_then(|s| s.trim().parse::<u32>().ok())
+        .filter(|size| matches!(size, 512 | 1024 | 2048))
+        .unwrap_or(DEFAULT_SIZE)
+}
+
 /// Bytes held by one atlas layer of `size` x `size` RGBA8 texels.
 pub fn layer_bytes(size: u32) -> u64 {
     u64::from(size) * u64::from(size) * 4
@@ -156,7 +165,8 @@ impl Atlas {
         backend: wgpu::Backend,
         texture_layout: wgpu::BindGroupLayout,
     ) -> Self {
-        Self::with_size(device, backend, texture_layout, DEFAULT_SIZE)
+        let size = shared_size(std::env::var("ICED_IMAGE_ATLAS_SIZE").ok().as_deref());
+        Self::with_size(device, backend, texture_layout, size)
     }
 
     pub fn with_size(
@@ -828,6 +838,15 @@ mod tests {
     //! available, rather than fabricating a claim.
 
     use super::*;
+
+    #[test]
+    fn shared_atlas_size_is_opt_in_and_bounded() {
+        for value in [None, Some("0"), Some("64"), Some("4096"), Some("bad")] {
+            assert_eq!(shared_size(value), DEFAULT_SIZE);
+        }
+        assert_eq!(shared_size(Some("512")), 512);
+        assert_eq!(shared_size(Some("1024")), 1024);
+    }
 
     /// A tiny atlas: one layer is 64x64x4 = 16 KiB, so a 32-layer run costs
     /// half a megabyte instead of half a gigabyte, and `64 * 4` is exactly
