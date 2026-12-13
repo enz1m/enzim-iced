@@ -2509,12 +2509,6 @@ impl ScrollIndex {
         }
     }
 
-    /// The number of measured lines currently stored (a test bound).
-    #[cfg(test)]
-    fn measured_len(&self) -> usize {
-        self.nodes.len()
-    }
-
     fn subtree_delta(&self, node: Option<u32>) -> f64 {
         node.map_or(0.0, |i| self.nodes[i as usize].subtree_delta)
     }
@@ -3456,85 +3450,6 @@ mod tests {
         );
     }
 
-    /// Names the given interior ranges of every line, so a decoration can
-    /// never cover a whole line by accident.
-    struct DecorationHighlighter {
-        ranges: Vec<Range<usize>>,
-        current_line: usize,
-    }
-
-    impl Parser for DecorationHighlighter {
-        type Settings = Vec<Range<usize>>;
-        type Output = ();
-        type Iterator<'a> = std::vec::IntoIter<(Range<usize>, ())>;
-
-        fn new(settings: &Self::Settings) -> Self {
-            Self {
-                ranges: settings.clone(),
-                current_line: 0,
-            }
-        }
-
-        fn update(&mut self, new_settings: &Self::Settings) {
-            self.ranges = new_settings.clone();
-            self.current_line = 0;
-        }
-
-        fn change_line(&mut self, line: usize) {
-            self.current_line = self.current_line.min(line);
-        }
-
-        fn parse_line(&mut self, _line: &str) -> Self::Iterator<'_> {
-            self.current_line += 1;
-
-            self.ranges
-                .iter()
-                .map(|range| (range.clone(), ()))
-                .collect::<Vec<_>>()
-                .into_iter()
-        }
-
-        fn current_line(&self) -> usize {
-            self.current_line
-        }
-    }
-
-    fn decorate(editor: &mut Editor, ranges: &[Range<usize>], format: highlighter::Style) {
-        let mut highlighter = DecorationHighlighter::new(&ranges.to_vec());
-
-        editor.highlight(Font::default(), &mut highlighter, |()| format);
-    }
-
-    fn selection_rectangles(editor: &Editor) -> Vec<Rectangle> {
-        match editor.selection() {
-            Selection::Range(regions) => regions,
-            Selection::Caret(position) => vec![Rectangle::new(position, Size::new(0.0, 0.0))],
-        }
-    }
-
-    fn revision(editor: &Editor) -> Arc<()> {
-        editor.internal().revision.clone()
-    }
-
-    fn unchanged(editor: &Editor, revision: &Arc<()>) -> bool {
-        Arc::ptr_eq(&editor.internal().revision, revision)
-    }
-
-    fn align_lines(editor: &mut Editor, alignment: Alignment, width: f32) {
-        editor.set_line_alignment(&|_index| alignment);
-        layout(editor, width);
-    }
-
-    fn caret_x(editor: &Editor) -> f32 {
-        match editor.selection() {
-            Selection::Caret(position) => position.x,
-            Selection::Range(regions) => regions
-                .first()
-                .map(|region| region.x)
-                .expect("a range selection has a region"),
-        }
-    }
-
     #[test]
     fn bidi_selection_covers_only_the_selected_visual_clusters() {
         for (text, selected) in [
@@ -3578,16 +3493,6 @@ mod tests {
     // The hit test reads absolute glyph positions and the caret is summed from
     // the row's origin: two paths to the same point, which only agree if both
     // account for the shift.
-    fn first_glyph_x(editor: &Editor) -> Option<f32> {
-        let internal = editor.internal();
-        let buffer = buffer_from_editor(&internal.editor);
-
-        buffer
-            .layout_runs()
-            .next()
-            .and_then(|run| run.glyphs.first().map(|glyph| glyph.x))
-    }
-
     /// `(text_size, line_height_relative)` pairs whose product spans the cases
     /// that matter: `14.0 * 1.3` and `13.0 * 1.3` are not representable in
     /// `f32` (18.199999 and 16.900002), `16.0 * 1.25` is exact. The bug this
@@ -3625,66 +3530,11 @@ mod tests {
         }
     }
 
-    /// A highlighter whose lines are independent, like enzUI's editor
-    /// tokenizer. It records direct seeks so a cursor jump to EOF cannot pass
-    /// by merely returning no highlight spans.
-    #[derive(Default)]
-    struct IndependentRecorder {
-        current_line: usize,
-        seen: Vec<String>,
-        seeks: Vec<usize>,
-    }
-
-    impl Parser for IndependentRecorder {
-        type Settings = ();
-        type Output = ();
-        type Iterator<'a> = std::iter::Empty<(std::ops::Range<usize>, ())>;
-
-        fn new(_settings: &()) -> Self {
-            Self::default()
-        }
-
-        fn update(&mut self, _new_settings: &()) {}
-
-        fn change_line(&mut self, line: usize) {
-            self.current_line = self.current_line.min(line);
-        }
-
-        fn parse_line(&mut self, line: &str) -> Self::Iterator<'_> {
-            self.seen.push(line.to_owned());
-            self.current_line += 1;
-            std::iter::empty()
-        }
-
-        fn current_line(&self) -> usize {
-            self.current_line
-        }
-
-        fn seek_line(&mut self, line: usize) -> bool {
-            self.current_line = line;
-            self.seeks.push(line);
-            true
-        }
-    }
-
     fn document(lines: usize) -> String {
         (0..lines)
             .map(|i| format!("line {i} of the document"))
             .collect::<Vec<_>>()
             .join("\n")
-    }
-
-    fn sized(editor: &mut Editor, height: f32) {
-        editor.update(
-            Size::new(400.0, height),
-            Font::default(),
-            Pixels(13.0),
-            LineHeight::Relative(1.3),
-            Wrapping::Word,
-            Alignment::Default,
-            None,
-            &mut crate::core::text::parser::PlainText,
-        );
     }
 
     /// Lays out `text` in a `height` tall viewport and returns how many lines
@@ -3709,16 +3559,6 @@ mod tests {
         });
 
         highlighter.seen.len()
-    }
-
-    fn draw_highlight<H: Parser>(editor: &mut Editor, highlighter: &mut H) -> instrument::Counters {
-        let ((), counters) = measured(|| {
-            editor.highlight(Font::default(), highlighter, |_| {
-                highlighter::Style::default()
-            });
-        });
-
-        counters
     }
 
     /// enzUI-ICED #1552: a viewport whose height is an exact multiple of the
@@ -3751,37 +3591,9 @@ mod tests {
     // enzUI-ICED #1803: viewport-bounded selection paint and scroll metrics.
     // ---------------------------------------------------------------------
 
-    /// The viewport every #1803 fixture is laid out in: 80 px tall, 16 px text
-    /// on 1.25 relative line height, i.e. 20 px rows and a four-row window.
-    const ROWS: usize = 4;
-    const ROW_HEIGHT: f32 = 20.0;
-
-    /// A per-frame work budget. Four visible rows can need one quad each, plus
-    /// the row partially scrolled in at either edge; anything beyond that is
-    /// work the viewport cannot show.
-    const BUDGET: u64 = (ROWS + 2) as u64;
-
     /// A deterministic multi-line fixture: 100 000 lines, ~2.4 MiB.
     fn huge_document() -> String {
         document(100_000)
-    }
-
-    /// A generated 40 MiB many-line document for the ignored release probe.
-    fn forty_mib_document() -> String {
-        const LINE: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcde\n";
-        const BYTES: usize = 40 * 1024 * 1024;
-
-        LINE.repeat(BYTES.div_ceil(LINE.len()))
-    }
-
-    /// The same size, but multibyte: byte indices and glyph counts diverge, so a
-    /// row-range or byte-range slice that is off by a character panics here
-    /// rather than silently painting the wrong run.
-    fn huge_multibyte_document(lines: usize) -> String {
-        (0..lines)
-            .map(|i| format!("ligne {i} — Ünïcødé ✓ 日本語のテキスト"))
-            .collect::<Vec<_>>()
-            .join("\n")
     }
 
     fn measured<T>(f: impl FnOnce() -> T) -> (T, instrument::Counters) {
@@ -4116,93 +3928,6 @@ mod tests {
         assert_eq!(relayout.lines_shaped, 2, "{relayout:?}");
     }
 
-    fn regions(editor: &Editor) -> Vec<Rectangle> {
-        match editor.selection() {
-            Selection::Range(regions) => regions,
-            Selection::Caret(point) => {
-                panic!("expected a selection range, got a caret at {point:?}")
-            }
-        }
-    }
-
-    /// Every rectangle a frame paints has to intersect the text bounds; the
-    /// widget clips to them, so a quad outside is work that produced no pixel.
-    fn assert_inside_viewport(regions: &[Rectangle], what: &str) {
-        for region in regions {
-            assert!(
-                region.y + region.height > -ROW_HEIGHT && region.y < 80.0 + ROW_HEIGHT,
-                "{what}: quad {region:?} lies outside the 80 px viewport"
-            );
-        }
-    }
-
-    fn history_entry(text: String) -> HistoryEntry {
-        let state = EditorState {
-            cursor: cosmic_text::Cursor::new(0, 0),
-            selection: cosmic_text::Selection::None,
-        };
-
-        HistoryEntry {
-            change: cosmic_text::Change {
-                items: vec![cosmic_text::ChangeItem {
-                    start: cosmic_text::Cursor::new(0, 0),
-                    end: cosmic_text::Cursor::new(0, text.len()),
-                    text,
-                    insert: false,
-                }],
-            },
-            before: state.clone(),
-            after: state,
-        }
-    }
-
-    /// Measured entries the sparse index is currently storing.
-    fn measured_entries(editor: &Editor) -> usize {
-        editor
-            .0
-            .as_ref()
-            .expect("editor is initialized")
-            .scroll_index
-            .as_ref()
-            .map_or(0, ScrollIndex::measured_len)
-    }
-
-    /// A many-logical-line fixture whose every line wraps into several visual
-    /// rows at the 300 px test width, so an offscreen line's one-row estimate
-    /// is a genuine *under*-estimate that only becomes exact once visited --
-    /// the case a single huge line (exact after one layout) cannot exercise.
-    fn wrapped_document(lines: usize) -> String {
-        (0..lines)
-            .map(|i| {
-                format!(
-                    "paragraph {i}: {}",
-                    "lorem ipsum dolor sit amet consectetur adipiscing elit ".repeat(4)
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
-    }
-
-    /// Resident set size of this process, in MiB.
-    fn rss_mib() -> f64 {
-        let statm = std::fs::read_to_string("/proc/self/statm").unwrap_or_default();
-        let pages: f64 = statm
-            .split_whitespace()
-            .nth(1)
-            .and_then(|field| field.parse().ok())
-            .unwrap_or(0.0);
-
-        pages * 4096.0 / (1024.0 * 1024.0)
-    }
-
-    fn percentile(samples: &mut [f64], p: f64) -> f64 {
-        samples.sort_by(f64::total_cmp);
-
-        let index = ((samples.len() as f64 - 1.0) * p).round() as usize;
-
-        samples[index]
-    }
-
     // ---------------------------------------------------------------------
     // enzUI-ICED #1805: exact edit deltas out of `perform`.
     // ---------------------------------------------------------------------
@@ -4317,104 +4042,6 @@ mod tests {
             delta
         }
     }
-
-    /// A deterministic 64-bit stream: the scenarios have to be reproducible
-    /// from their seed, or a failure cannot be re-run.
-    struct Rng(u64);
-
-    impl Rng {
-        fn next(&mut self) -> u64 {
-            // SplitMix64.
-            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-            let mut z = self.0;
-            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-            z ^ (z >> 31)
-        }
-
-        fn below(&mut self, bound: usize) -> usize {
-            (self.next() % bound as u64) as usize
-        }
-
-        fn pick<'a, T>(&mut self, options: &'a [T]) -> &'a T {
-            &options[self.below(options.len())]
-        }
-    }
-
-    /// Characters whose bytes, chars and graphemes all disagree: ASCII, a
-    /// two-byte letter, a combining mark that extends the *previous* grapheme,
-    /// a CJK ideograph and an astral-plane emoji.
-    const CHARS: [char; 10] = ['a', 'Z', ' ', '\t', 'é', '\u{0301}', '日', '✓', '🌍', '\n'];
-
-    /// The pastes the generated scenarios use. They are LF-normalized on
-    /// purpose: an [`EditItem`] addresses a line and a column, and a flattened
-    /// document that puts an LF line straight before a CR one does not have a
-    /// unique line structure (see [`EditDelta::apply`]). Exactness over every
-    /// line ending is proven separately, on fixtures that stay unambiguous, by
-    /// `pasting_line_endings_reports_the_exact_bytes`.
-    const LF_PASTES: [&str; 5] = [
-        "plain",
-        "lf\nlf",
-        "several\nlines\nat\nonce",
-        "e\u{0301}\u{0301} \u{1F469}\u{200D}\u{1F467} \u{1F1E6}\u{1F1F7}",
-        "\ttabbed\n\tlines\n",
-    ];
-
-    /// Pastes that carry every line ending cosmic-text knows about, plus
-    /// multi-codepoint graphemes.
-    const PASTES: [&str; 8] = [
-        "plain",
-        "lf\nlf",
-        "crlf\r\ncrlf",
-        "cr\rcr",
-        "lfcr\n\rlfcr",
-        "mixed\nx\r\ny\rz",
-        "e\u{0301}\u{0301} \u{1F469}\u{200D}\u{1F467} \u{1F1E6}\u{1F1F7}",
-        "\ttabbed\n\tlines\n",
-    ];
-
-    fn generated_actions(seed: u64, count: usize) -> Vec<Action> {
-        let mut rng = Rng(seed);
-
-        (0..count)
-            .map(|_| match rng.below(20) {
-                0..=4 => Action::Edit(Edit::Insert(*rng.pick(&CHARS))),
-                5 => Action::Edit(Edit::Paste(Arc::new((*rng.pick(&LF_PASTES)).to_owned()))),
-                6 => Action::Edit(Edit::Enter),
-                7 => Action::Edit(Edit::Indent),
-                8 => Action::Edit(Edit::Unindent),
-                9 => Action::Edit(Edit::Backspace),
-                10 => Action::Edit(Edit::Delete),
-                11 => Action::Edit(Edit::Undo),
-                12 => Action::Edit(Edit::Redo),
-                13 => Action::Move(*rng.pick(&MOTIONS)),
-                14 => Action::Select(*rng.pick(&MOTIONS)),
-                15 => Action::SelectWord,
-                16 => Action::SelectLine,
-                17 => Action::Click(
-                    Point::new(rng.below(300) as f32, rng.below(80) as f32),
-                    crate::core::mouse::click::Kind::Single,
-                ),
-                18 => Action::Drag(Point::new(rng.below(300) as f32, rng.below(80) as f32)),
-                _ => Action::Scroll {
-                    lines: rng.below(7) as i32 - 3,
-                },
-            })
-            .collect()
-    }
-
-    const MOTIONS: [Motion; 10] = [
-        Motion::Left,
-        Motion::Right,
-        Motion::Up,
-        Motion::Down,
-        Motion::WordLeft,
-        Motion::WordRight,
-        Motion::Home,
-        Motion::End,
-        Motion::DocumentStart,
-        Motion::DocumentEnd,
-    ];
 
     /// Replacing a selection that spans lines is the multi-item case: one
     /// delete of the whole range, then one insert -- in that order, with the

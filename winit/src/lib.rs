@@ -41,7 +41,7 @@ pub mod guest;
 pub mod invalidation;
 pub mod presentation;
 
-#[cfg(any(feature = "a11y", test))]
+#[cfg(feature = "a11y")]
 mod accessibility_publication;
 mod error;
 mod kinetic;

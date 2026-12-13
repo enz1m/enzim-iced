@@ -1973,25 +1973,3 @@ fn on_scroll_action_can_scroll() {
 
 // enzICED: `smooth_scroll_policy` decides smooth scrolling from the theme at
 // each draw, so a toolkit can route it through its motion policy.
-
-/// A [`Scrollable`] like [`element`] whose smooth scrolling follows the theme:
-/// the light theme animates, the dark one stands for reduced motion.
-fn themed_element(
-    content_height: u32,
-    viewport_height: u32,
-) -> Scrollable<'static, Scroll, Theme, Renderer> {
-    Scrollable::new(space().height(content_height))
-        .id("scrollable")
-        .width(Length::Fill)
-        .height(viewport_height)
-        .smooth_scroll_policy(|theme: &Theme| *theme == Theme::Light)
-        .on_scroll(Some)
-}
-
-/// The offsets published so far.
-fn offsets(simulator: &mut Simulator<'_, Scroll>) -> Vec<f32> {
-    simulator
-        .drain()
-        .map(|scroll| scroll.viewport.absolute_offset().y)
-        .collect()
-}

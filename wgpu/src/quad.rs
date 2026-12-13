@@ -333,11 +333,6 @@ impl State {
 }
 
 impl Pipeline {
-    #[cfg(test)]
-    pub(crate) fn has_gradient_pipeline(&self) -> bool {
-        self.gradient.get().is_some()
-    }
-
     pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Pipeline {
         let constant_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("iced_wgpu::quad uniforms layout"),

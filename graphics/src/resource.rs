@@ -186,8 +186,6 @@ pub fn media_admission() -> &'static Arc<Admission> {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::mpsc;
-    use std::time::Duration;
 
     struct DropProbe(Arc<AtomicUsize>);
 

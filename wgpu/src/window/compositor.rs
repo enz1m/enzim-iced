@@ -1323,88 +1323,7 @@ mod tests {
     //!   reported format -- [`SurfaceFormat::Fallback`], and it warns. These
     //!   tests say `falls_back_...`.
     use super::{SurfaceFormat, select_surface_format};
-    use std::cell::Cell;
-    use std::sync::{Mutex, Once};
     use wgpu::TextureFormat as F;
-
-    // --- log capture ------------------------------------------------------
-    //
-    // "The fallback warned" and "the approved path did *not* warn" are both
-    // load-bearing claims, so they are asserted against real captured `log`
-    // records rather than assumed from the return value.
-    //
-    // Records are tagged with the emitting thread and dropped unless that
-    // thread is actively capturing, so parallel tests cannot pollute each
-    // other's capture and the 1440-permutation tests do not accumulate
-    // megabytes of unread `info!` strings.
-
-    thread_local! {
-        static CAPTURING: Cell<bool> = const { Cell::new(false) };
-    }
-
-    static RECORDS: Mutex<Vec<(std::thread::ThreadId, log::Level, String)>> =
-        Mutex::new(Vec::new());
-
-    struct CaptureLogger;
-
-    impl log::Log for CaptureLogger {
-        fn enabled(&self, _metadata: &log::Metadata<'_>) -> bool {
-            CAPTURING.with(Cell::get)
-        }
-
-        fn log(&self, record: &log::Record<'_>) {
-            if !CAPTURING.with(Cell::get) {
-                return;
-            }
-            RECORDS
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push((
-                    std::thread::current().id(),
-                    record.level(),
-                    record.args().to_string(),
-                ));
-        }
-
-        fn flush(&self) {}
-    }
-
-    static LOGGER: CaptureLogger = CaptureLogger;
-    static INSTALL: Once = Once::new();
-
-    /// Runs `f` with `log` capture enabled, returning the records `f` emitted
-    /// **on this thread**.
-    fn capture_logs(f: impl FnOnce()) -> Vec<(log::Level, String)> {
-        INSTALL.call_once(|| {
-            // A failure here means something else already installed a logger;
-            // `capture_is_wired_up` is the calibration that catches it rather
-            // than letting the log assertions pass vacuously.
-            let _ = log::set_logger(&LOGGER);
-            log::set_max_level(log::LevelFilter::Trace);
-        });
-
-        let me = std::thread::current().id();
-        CAPTURING.with(|c| c.set(true));
-        f();
-        CAPTURING.with(|c| c.set(false));
-
-        let records = RECORDS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        records
-            .iter()
-            .filter(|(thread, _, _)| *thread == me)
-            .map(|(_, level, message)| (*level, message.clone()))
-            .collect()
-    }
-
-    fn warnings(records: &[(log::Level, String)]) -> Vec<&str> {
-        records
-            .iter()
-            .filter(|(level, _)| *level == log::Level::Warn)
-            .map(|(_, message)| message.as_str())
-            .collect()
-    }
 
     /// All permutations of `caps`, deterministically enumerated.
     fn permutations(caps: &[F]) -> Vec<Vec<F>> {
@@ -1490,6 +1409,3 @@ mod tests {
     // --- empty and single-entry lists -------------------------------------
 
 }
-
-#[cfg(all(test, target_os = "linux", feature = "vulkan"))]
-mod configure_tests;

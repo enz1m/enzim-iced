@@ -947,89 +947,8 @@ mod tests {
         entry
     }
 
-    /// Reads one whole atlas layer back as RGBA bytes.
-    fn read_layer(gpu: &Gpu, atlas: &Atlas, layer: u32) -> Vec<u8> {
-        let bytes = (SIZE * SIZE * 4) as u64;
-
-        let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("atlas test readback"),
-            size: bytes,
-            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-
-        let mut encoder = gpu
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
-
-        encoder.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo {
-                texture: &atlas.backing().texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d {
-                    x: 0,
-                    y: 0,
-                    z: layer,
-                },
-                aspect: wgpu::TextureAspect::default(),
-            },
-            wgpu::TexelCopyBufferInfo {
-                buffer: &buffer,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(SIZE * 4),
-                    rows_per_image: Some(SIZE),
-                },
-            },
-            wgpu::Extent3d {
-                width: SIZE,
-                height: SIZE,
-                depth_or_array_layers: 1,
-            },
-        );
-
-        let submission = gpu.queue.submit([encoder.finish()]);
-
-        buffer.slice(..).map_async(wgpu::MapMode::Read, |_| {});
-
-        let _ = gpu.device.poll(wgpu::PollType::Wait {
-            submission_index: Some(submission),
-            timeout: None,
-        });
-
-        let data = buffer
-            .slice(..)
-            .get_mapped_range()
-            .expect("atlas readback range")
-            .to_vec();
-        buffer.unmap();
-
-        data
-    }
-
     fn fill_of(i: u32) -> [u8; 4] {
         [(10 + i * 7) as u8, (20 + i * 3) as u8, (i * 5) as u8, 255]
-    }
-
-    fn run_sequential_growth(gpu: &Gpu, arrivals: u32) -> Statistics {
-        let mut atlas = new_atlas(gpu, budget_for(64));
-
-        let scope = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
-
-        for i in 0..arrivals {
-            assert!(
-                upload(gpu, &mut atlas, SIZE, SIZE, fill_of(i)).is_some(),
-                "arrival {i} must be allocated"
-            );
-        }
-
-        let error = pollster::block_on(scope.pop());
-        assert!(
-            error.is_none(),
-            "growth produced a validation error: {error:?}"
-        );
-
-        atlas.statistics()
     }
 
     #[test]

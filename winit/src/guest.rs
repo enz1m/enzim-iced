@@ -366,15 +366,6 @@ fn read(connection: &Connection, shared: &Shared, nudge: &UnixStream) {
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
-    use std::time::Instant;
-
-    struct DropProbe(Arc<AtomicUsize>);
-
-    impl Drop for DropProbe {
-        fn drop(&mut self) {
-            let _ = self.0.fetch_add(1, Ordering::SeqCst);
-        }
-    }
 
     #[test]
     fn pumps_run_until_they_decline_panic_or_are_removed() {

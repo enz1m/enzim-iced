@@ -290,19 +290,3 @@ fn work() {
         state.idle -= 1;
     }
 }
-
-/// Counts of the pool's workers, entries and charged bytes.
-#[cfg(test)]
-pub(crate) fn usage() -> (usize, usize, usize) {
-    let state = pool().lock();
-    (state.workers, state.entries.len(), state.bytes)
-}
-
-#[cfg(test)]
-pub(crate) fn is_ready(key: RasterKey, tree: &usvg::Tree) -> bool {
-    pool()
-        .lock()
-        .entries
-        .get(&key_of(key, tree))
-        .is_some_and(|entry| matches!(entry.slot, Slot::Ready(_)))
-}

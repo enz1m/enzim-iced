@@ -1571,15 +1571,6 @@ mod tests {
         Position { line, index }
     }
 
-    fn insert(start: Position, end: Position, text: &str) -> EditItem {
-        EditItem {
-            start,
-            end,
-            text: text.to_owned(),
-            kind: EditKind::Insert,
-        }
-    }
-
     fn delete(start: Position, end: Position, text: &str) -> EditItem {
         EditItem {
             start,

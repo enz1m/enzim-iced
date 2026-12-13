@@ -1185,46 +1185,6 @@ mod wayland {
         use super::*;
         use std::sync::atomic::AtomicUsize;
 
-        fn wire(object: u32, opcode: u16, args: &[u8]) -> Vec<u8> {
-            let size = u16::try_from(8 + args.len()).expect("a small message");
-            let mut message = object.to_ne_bytes().to_vec();
-            message.extend(((u32::from(size) << 16) | u32::from(opcode)).to_ne_bytes());
-            message.extend(args);
-            message
-        }
-
-        fn wire_string(text: &str) -> Vec<u8> {
-            let length = u32::try_from(text.len() + 1).expect("a short string");
-            let mut out = length.to_ne_bytes().to_vec();
-            out.extend(text.as_bytes());
-            out.push(0);
-            while out.len() % 4 != 0 {
-                out.push(0);
-            }
-            out
-        }
-
-        #[derive(Debug)]
-        struct Pending(AtomicBool);
-
-        impl FeedbackRequester for Pending {
-            fn request(&self, _frame: SubmittedFrame) -> bool {
-                panic!("no request before the protocol is available")
-            }
-
-            fn available(&self) -> bool {
-                self.0.load(Ordering::SeqCst)
-            }
-        }
-
-        struct DropProbe(Arc<AtomicUsize>);
-
-        impl Drop for DropProbe {
-            fn drop(&mut self) {
-                let _ = self.0.fetch_add(1, Ordering::SeqCst);
-            }
-        }
-
         #[test]
         fn presentation_reclamation_contains_callback_panic() {
             let callbacks = FeedbackCallbacks::new(2, 16);

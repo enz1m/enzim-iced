@@ -67,11 +67,6 @@ impl Engine {
             .get_or_init(|| triangle::Pipeline::new(&self.device, self.format, self.antialiasing))
     }
 
-    #[cfg(test)]
-    pub(crate) fn has_triangle_pipeline(&self) -> bool {
-        self.triangle_pipeline.get().is_some()
-    }
-
     /// Whether the device under this engine has been lost; see
     /// [`Health`](crate::device::Health).
     pub fn device_lost(&self) -> bool {

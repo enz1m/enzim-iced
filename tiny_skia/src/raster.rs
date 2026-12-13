@@ -161,23 +161,7 @@ struct Entry {
 #[cfg(all(test, feature = "image"))]
 mod tests {
     use super::*;
-    use crate::core::Bytes;
     use crate::core::image::Handle;
-
-    // A 2x2 RGBA handle. `graphics::image::load` accepts a `Handle::Rgba`
-    // without going through any image-format decoder, so this is the cheapest
-    // *valid* handle: it exercises the success path of `allocate` without
-    // depending on the `image` crate's format support.
-    fn valid_handle() -> Handle {
-        // Distinct per-pixel colours so a re-decode would be observable.
-        let pixels: Vec<u8> = vec![
-            255, 0, 0, 255, // red
-            0, 255, 0, 255, // green
-            0, 0, 255, 255, // blue
-            255, 255, 0, 255, // yellow
-        ];
-        Handle::from_rgba(2, 2, Bytes::from(pixels))
-    }
 
     // A path to a file that does not exist -> `graphics::image::load` fails with
     // `Error::Inaccessible`. This is the "missing file" case from the issue.
@@ -187,17 +171,9 @@ mod tests {
 
     // Bytes that are not a decodable image -> `Error::Invalid`. This is the
     // "truncated download / unsupported format" case from the issue.
-    fn garbage_bytes_handle() -> Handle {
-        Handle::from_bytes(Bytes::from(vec![0x00, 0x01, 0x02, 0x03, 0x04, 0x05]))
-    }
-
     // A 0x0 RGBA handle decodes to an empty image -> `Error::Empty`. In the old
     // code this branch returned *without* caching, so it never panicked but
     // re-decoded on every frame; it now caches like any other error.
-    fn empty_handle() -> Handle {
-        Handle::from_rgba(0, 0, Bytes::from(Vec::<u8>::new()))
-    }
-
     // --- Positive control: written first. A valid handle must keep working on
     // the second call and return the *same* pixmap. If this reddens, the fix
     // has become a blanket "always Err" that disables image caching. ---

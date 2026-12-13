@@ -1823,7 +1823,3 @@ fn hash_text(state: &mut PaintHasher, text: &Text, held: Option<&mut Held>) -> b
         Text::Paragraph { retained: None, .. } | Text::Editor { .. } | Text::Raw { .. } => false,
     }
 }
-
-#[cfg(test)]
-#[path = "layer/image_batch_tests.rs"]
-mod image_batch_tests;

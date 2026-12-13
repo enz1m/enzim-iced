@@ -490,38 +490,9 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::f32::consts::PI;
-
-    fn rect(w: f32, h: f32) -> Rectangle<f32> {
-        // Centre at (10, 20) to exercise the non-origin case.
-        Rectangle {
-            x: 10.0 - w / 2.0,
-            y: 20.0 - h / 2.0,
-            width: w,
-            height: h,
-        }
-    }
 
     // Reference length for axis-aligned chords, within trigonometric rounding.
-    fn chord_max(bounds: &Rectangle<f32>, angle: f32) -> (Point, Point) {
-        let a = angle - std::f32::consts::FRAC_PI_2;
-        let r = Vector::new(f32::cos(a), f32::sin(a));
-        let distance_to_rect = f32::max(
-            f32::abs(r.x * bounds.width / 2.0),
-            f32::abs(r.y * bounds.height / 2.0),
-        );
-        let center = bounds.center();
-        (center - r * distance_to_rect, center + r * distance_to_rect)
-    }
-
     // Gradient coordinate of a point relative to the endpoint colors.
-    fn project_t(start: Point, end: Point, p: Point) -> f32 {
-        let dx = end.x - start.x;
-        let dy = end.y - start.y;
-        let len2 = dx * dx + dy * dy;
-        ((p.x - start.x) * dx + (p.y - start.y) * dy) / len2
-    }
-
     #[test]
     fn snap_clips_negative_origins() {
         let partly_left = Rectangle::new(Point::new(-2.0, 3.0), Size::new(10.0, 5.0));

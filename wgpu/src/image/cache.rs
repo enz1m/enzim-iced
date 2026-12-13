@@ -1324,16 +1324,6 @@ mod worker {
         acknowledged
     }
 
-    #[cfg(test)]
-    struct ExitAck(mpsc::SyncSender<()>);
-
-    #[cfg(test)]
-    impl Drop for ExitAck {
-        fn drop(&mut self) {
-            let _ = self.0.try_send(());
-        }
-    }
-
     #[derive(Clone)]
     struct AdmissionBudget {
         inner: Arc<BudgetInner>,
@@ -1385,11 +1375,6 @@ mod worker {
             })
         }
 
-        #[cfg(test)]
-        fn usage(&self) -> (usize, usize) {
-            let usage = lock(&self.inner.usage);
-            (usage.jobs, usage.bytes)
-        }
     }
 
     struct Reservation {
@@ -1562,9 +1547,7 @@ mod worker {
     #[cfg(test)]
     mod tests {
         use super::*;
-        use std::sync::Condvar;
         use std::sync::atomic::AtomicUsize;
-        use std::time::Instant;
 
         #[derive(Clone)]
         struct DropProbe(Arc<AtomicUsize>);

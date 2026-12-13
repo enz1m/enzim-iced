@@ -584,11 +584,6 @@ impl State {
         layer_count
     }
 
-    #[cfg(test)]
-    pub(crate) fn cached_atlas_statistics(&self, cache: &Cache) -> TextAtlasStatistics {
-        self.storage.groups[&cache.group].atlas.statistics()
-    }
-
     pub fn trim(&mut self) -> bool {
         self.cache.trim();
         let atlas_shrank = self.storage.trim();
