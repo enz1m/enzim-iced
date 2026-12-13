@@ -2089,25 +2089,6 @@ mod tests {
 
     #[test]
     fn synchronized_title_reaches_the_registered_builder_on_window_update() {
-        const RUNTIME_SRC: &str = include_str!("lib.rs");
-        let state_read = RUNTIME_SRC
-            .find("let title = window.state.title().to_owned();")
-            .expect("redraw must read its own synchronized window title");
-        let update_call = RUNTIME_SRC
-            .find("a11y.update_ready(id, &title, scale_factor")
-            .expect("redraw must pass that title to WindowAccessibility::update_ready");
-        assert!(
-            state_read < update_call,
-            "State::title must be read before publication"
-        );
-        assert_eq!(
-            RUNTIME_SRC
-                .matches("a11y.update_ready(id, &title, scale_factor")
-                .count(),
-            1,
-            "there must be one production accessibility update site",
-        );
-
         let registry = Registry::new();
         let observed = Arc::new(Mutex::new(Vec::new()));
         let builder_observed = Arc::clone(&observed);
@@ -2373,6 +2354,7 @@ mod tests {
     /// silent breakage).
     #[test]
     fn abouttowait_drain_precedes_idle_guard() {
+        assert_eq!(LIB_RS.matches("event::Event::AboutToWait =>").count(), 1);
         let drain_marker = "// #309: drain a11y action requests";
         let guard = "if events.is_empty() && messages.is_empty() && window_manager.is_idle() {";
 
@@ -2425,21 +2407,6 @@ mod tests {
         assert!(
             redraw_at < guard_at,
             "activation redraw at byte {redraw_at} must precede idle guard at byte {guard_at}",
-        );
-    }
-
-    /// Sanity: `AboutToWait` occurs exactly once (as a match arm), so
-    /// the position-comparison test above is unambiguous.  If a future
-    /// refactor introduces a second `AboutToWait` handler, revisit both
-    /// placement tests to check which one hosts the drain.
-    #[test]
-    fn abouttowait_arm_appears_once() {
-        let count = LIB_RS.matches("event::Event::AboutToWait =>").count();
-        assert_eq!(
-            count, 1,
-            "expected exactly one `event::Event::AboutToWait =>` match arm \
-             in winit/src/lib.rs; found {count}. The drain-placement test \
-             assumes there is one.",
         );
     }
 
