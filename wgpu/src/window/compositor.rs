@@ -1476,110 +1476,30 @@ mod tests {
         }
     }
 
-    // --- web-colors (GAMMA_CORRECTION == false) ---------------------------
-
     #[test]
-    fn web_colors_prefers_bgra8_unorm_over_rgba8_unorm() {
-        // Both approved formats present -- BGRA must win regardless of
-        // where each appears in the driver's list.
-        assert_order_independent(&[F::Bgra8Unorm, F::Rgba8Unorm], false, F::Bgra8Unorm);
+    fn surface_format_prefers_matching_bgra_then_rgba_even_on_hdr_adapters() {
+        for (gamma, bgra, rgba) in [
+            (false, F::Bgra8Unorm, F::Rgba8Unorm),
+            (true, F::Bgra8UnormSrgb, F::Rgba8UnormSrgb),
+        ] {
+            assert_order_independent(&[bgra, rgba], gamma, bgra);
+            assert_order_independent(&[rgba, F::Rgba16Float, F::Rgb10a2Unorm], gamma, rgba);
+            assert_order_independent(&[F::Rgba16Float, F::Rgb10a2Unorm, bgra, rgba], gamma, bgra);
+        }
     }
 
     #[test]
-    fn web_colors_uses_rgba8_unorm_when_bgra_missing() {
-        // Second entry of *our* allowlist -- an approved outcome, not the
-        // adapter fallback.
-        assert_order_independent(
-            &[F::Rgba8Unorm, F::Rgba16Float, F::Rgb10a2Unorm],
-            false,
-            F::Rgba8Unorm,
-        );
-    }
-
-    #[test]
-    fn web_colors_rejects_rgba16_float_even_when_it_sorts_first() {
-        // This is the exact hazard the fix exists to close: an HDR-capable
-        // driver reports `Rgba16Float` early. The pre-fix code would pick
-        // it because it is `Features::empty()` and non-sRGB; the new
-        // selector must ignore it and take the approved BGRA/RGBA8 Unorm
-        // format further down the list.
-        assert_order_independent(
-            &[
-                F::Rgba16Float,
-                F::Rgb10a2Unorm,
-                F::Bgra8Unorm,
-                F::Rgba8Unorm,
-            ],
-            false,
-            F::Bgra8Unorm,
-        );
-    }
-
-    #[test]
-    fn web_colors_falls_back_when_only_exotic_formats_available() {
-        // HDR-only capability list: no Bgra8Unorm, no Rgba8Unorm. We take
-        // the adapter's first reported format so a window can still open,
-        // and flag it as a fallback.
-        assert_falls_back_for_every_order(
-            &[F::Rgba16Float, F::Rgb10a2Unorm, F::Rgb10a2Uint],
-            false,
-        );
-    }
-
-    #[test]
-    fn web_colors_falls_back_over_srgb_variants() {
-        // sRGB formats are approved only for the gamma-correct path. In
-        // web-colors mode they are not selected *as approved*, but they are
-        // still better than no window, so the fallback takes them.
-        assert_falls_back_for_every_order(&[F::Bgra8UnormSrgb, F::Rgba8UnormSrgb], false);
-    }
-
-    // --- gamma-correct (GAMMA_CORRECTION == true) -------------------------
-
-    #[test]
-    fn gamma_correct_prefers_bgra8_unorm_srgb_over_rgba8_unorm_srgb() {
-        assert_order_independent(
-            &[F::Bgra8UnormSrgb, F::Rgba8UnormSrgb],
-            true,
-            F::Bgra8UnormSrgb,
-        );
-    }
-
-    #[test]
-    fn gamma_correct_uses_rgba8_unorm_srgb_when_bgra_srgb_missing() {
-        assert_order_independent(
-            &[F::Rgba8UnormSrgb, F::Rgba16Float, F::Rgb10a2Unorm],
-            true,
-            F::Rgba8UnormSrgb,
-        );
-    }
-
-    #[test]
-    fn gamma_correct_rejects_rgba16_float_even_when_it_sorts_first() {
-        assert_order_independent(
-            &[
-                F::Rgba16Float,
-                F::Rgb10a2Unorm,
-                F::Bgra8UnormSrgb,
-                F::Rgba8UnormSrgb,
-            ],
-            true,
-            F::Bgra8UnormSrgb,
-        );
-    }
-
-    #[test]
-    fn gamma_correct_falls_back_when_only_exotic_formats_available() {
-        assert_falls_back_for_every_order(&[F::Rgba16Float, F::Rgb10a2Unorm, F::Rgb10a2Uint], true);
-    }
-
-    #[test]
-    fn gamma_correct_falls_back_over_unorm_variants() {
-        // The non-sRGB unorm variants are the *web-colors* choice, so gamma-
-        // correct mode does not treat them as approved (the swapchain would
-        // receive pre-linearised pixels intended for an sRGB target). They
-        // are still taken by the fallback rather than failing to open.
-        assert_falls_back_for_every_order(&[F::Bgra8Unorm, F::Rgba8Unorm], true);
+    fn hdr_only_or_mismatched_gamma_uses_the_first_reported_format_as_fallback() {
+        for (gamma, mismatched) in [
+            (false, [F::Bgra8UnormSrgb, F::Rgba8UnormSrgb]),
+            (true, [F::Bgra8Unorm, F::Rgba8Unorm]),
+        ] {
+            assert_falls_back_for_every_order(
+                &[F::Rgba16Float, F::Rgb10a2Unorm, F::Rgb10a2Uint],
+                gamma,
+            );
+            assert_falls_back_for_every_order(&mismatched, gamma);
+        }
     }
 
     // --- the fallback boundary --------------------------------------------
