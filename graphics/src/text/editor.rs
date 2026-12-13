@@ -4363,51 +4363,22 @@ mod tests {
     /// by one. A user resizing a window by one pixel with a long file open hit
     /// it in a real binary.
     #[test]
-    fn highlight_survives_viewport_height_that_is_an_exact_multiple_of_line_height() {
+    fn highlighting_tracks_visible_rows_across_line_boundaries() {
         let text = document(200);
 
         for (size, relative) in METRICS {
             let line_height = size * relative;
-
             for rows in [7_usize, 29, 45, 58] {
-                let height = rows as f32 * line_height;
-                let highlighted = highlighted_lines(&text, height, size, relative);
-
-                assert_eq!(
-                    highlighted, rows,
-                    "a {height} px viewport ({rows} x {line_height} px rows, \
-                     text_size {size}) must highlight exactly its visible rows"
-                );
-            }
-        }
-    }
-
-    /// The fix must not have moved the failure by one pixel: a viewport one
-    /// pixel either side of the exact multiple still highlights, and reports the
-    /// row count the arithmetic promises (`n` rows for `n * lh - 1`, one more
-    /// for `n * lh + 1`).
-    #[test]
-    fn highlight_survives_one_pixel_either_side_of_an_exact_multiple() {
-        let text = document(200);
-
-        for (size, relative) in METRICS {
-            let line_height = size * relative;
-
-            for rows in [7_usize, 29, 45] {
                 let exact = rows as f32 * line_height;
-
-                assert_eq!(
-                    highlighted_lines(&text, exact - 1.0, size, relative),
-                    rows,
-                    "one pixel short of {rows} whole rows still shows {rows} rows \
-                     (text_size {size}, line height {line_height})"
-                );
-                assert_eq!(
-                    highlighted_lines(&text, exact + 1.0, size, relative),
-                    rows + 1,
-                    "one pixel past {rows} whole rows reveals a sliver of the next \
-                     row (text_size {size}, line height {line_height})"
-                );
+                for (height, expected) in
+                    [(exact - 1.0, rows), (exact, rows), (exact + 1.0, rows + 1)]
+                {
+                    assert_eq!(
+                        highlighted_lines(&text, height, size, relative),
+                        expected,
+                        "viewport {height}, text size {size}, line height {line_height}"
+                    );
+                }
             }
         }
     }

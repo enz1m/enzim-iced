@@ -675,48 +675,6 @@ mod tests {
     }
 
     #[test]
-    fn layout_ownership_handoff_transform_only_keeps_ui_baseline() {
-        let mut calls = Vec::new();
-        let owner = super::present_or_handover(
-            Some(&Recording::new(())),
-            true,
-            &mut calls,
-            |calls| {
-                calls.push("lane");
-                true
-            },
-            |calls| {
-                calls.push("ui");
-                Ok::<_, ()>(())
-            },
-        )
-        .unwrap();
-        assert_eq!(owner, super::PresentationOwner::Ui);
-        assert_eq!(calls, ["ui", "lane"]);
-    }
-
-    #[test]
-    fn layout_ownership_handoff_program_without_tenure_keeps_ui_baseline() {
-        let recording = Recording::new(()).with_presentation(driver_program(&[1]));
-        let mut calls = Vec::new();
-        let _ = super::present_or_handover(
-            Some(&recording),
-            true,
-            &mut calls,
-            |calls| {
-                calls.push("lane");
-                true
-            },
-            |calls| {
-                calls.push("ui");
-                Ok::<_, ()>(())
-            },
-        )
-        .unwrap();
-        assert_eq!(calls, ["ui", "lane"]);
-    }
-
-    #[test]
     fn layout_ownership_handoff_refused_owned_transfer_presents_without_retry() {
         let mut calls = Vec::new();
         let owner = super::present_or_handover(
@@ -762,30 +720,7 @@ mod tests {
     }
 
     #[test]
-    fn layout_ownership_handoff_tenure_without_program_keeps_ui_baseline() {
-        let recorder = crate::core::renderer::docked::Recorder::default();
-        recorder.observe_layout();
-        let recording = Recording::new(()).with_docked_tenure(recorder.tenure());
-        let mut calls = Vec::new();
-        let _ = super::present_or_handover(
-            Some(&recording),
-            true,
-            &mut calls,
-            |calls| {
-                calls.push("lane");
-                true
-            },
-            |calls| {
-                calls.push("ui");
-                Ok::<_, ()>(())
-            },
-        )
-        .unwrap();
-        assert_eq!(calls, ["ui", "lane"]);
-    }
-
-    #[test]
-    fn layout_ownership_handoff_expired_tenure_keeps_ui_baseline() {
+    fn layout_ownership_handoff_requires_both_program_and_current_tenure() {
         use crate::core::{
             Length, Padding, Size,
             layout::{Limits, Node},
@@ -802,22 +737,36 @@ mod tests {
         );
         recorder.observe_layout();
         assert!(!recording.docked_tenure().unwrap().is_current());
-        let mut calls = Vec::new();
-        let _ = super::present_or_handover(
-            Some(&recording),
-            true,
-            &mut calls,
-            |calls| {
-                calls.push("lane");
-                true
-            },
-            |calls| {
-                calls.push("ui");
-                Ok::<_, ()>(())
-            },
-        )
-        .unwrap();
-        assert_eq!(calls, ["ui", "lane"]);
+        for (case, candidate) in [
+            ("transform only", Recording::new(())),
+            (
+                "no tenure",
+                Recording::new(()).with_presentation(driver_program(&[1])),
+            ),
+            (
+                "no program",
+                Recording::new(()).with_docked_tenure(recorder.tenure()),
+            ),
+            ("expired tenure", recording),
+        ] {
+            let mut calls = Vec::new();
+            let owner = super::present_or_handover(
+                Some(&candidate),
+                true,
+                &mut calls,
+                |calls| {
+                    calls.push("lane");
+                    true
+                },
+                |calls| {
+                    calls.push("ui");
+                    Ok::<_, ()>(())
+                },
+            )
+            .unwrap();
+            assert_eq!(owner, super::PresentationOwner::Ui, "{case}");
+            assert_eq!(calls, ["ui", "lane"], "{case}");
+        }
     }
 
     #[test]
