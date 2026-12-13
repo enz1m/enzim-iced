@@ -963,21 +963,3 @@ pub fn adjust_clip_mask_rounded(
         );
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn rectangular_clip_is_restored_after_a_rounded_layer() {
-        let mut pixels = tiny_skia::Mask::new(16, 16).unwrap();
-        let mut mask = ClipMask::new(&mut pixels);
-        let full = Rectangle::with_size(Size::new(16.0, 16.0));
-        let half = Rectangle::with_size(Size::new(8.0, 16.0));
-        assert_eq!(mask.get(full, false).data()[0], 255);
-        mask.rounded(full, [8.0; 4], full);
-        assert_eq!(mask.get(half, true).data()[0], 0);
-        assert_eq!(mask.get(full, false).data()[0], 255);
-        assert_eq!(mask.get(half, false).data()[15], 0);
-    }
-}

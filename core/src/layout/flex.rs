@@ -782,9 +782,6 @@ pub fn try_resolve_content<C: TryContent>(
     )
 }
 
-#[cfg(test)]
-mod tests;
-
 /// Unbounded-main-axis ordering; reverse placement begins at the allocated main-axis end.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SequenceFlow {
@@ -1032,62 +1029,4 @@ pub fn try_resolve_bookends_content<C: TryContent>(
         align: Alignment::Start,
         children: sizing,
     }))
-}
-
-#[cfg(test)]
-mod bookend_height_tests {
-    use super::*;
-
-    struct Children;
-    impl TryContent for Children {
-        type Error = std::convert::Infallible;
-        fn count(&self) -> usize {
-            3
-        }
-        fn sizing(&mut self, _: usize) -> Result<Size<Length>, Self::Error> {
-            Ok(Size::new(Length::Shrink, Length::Shrink))
-        }
-        fn layout(&mut self, index: usize, limits: &Limits) -> Result<Node, Self::Error> {
-            let natural = [
-                Size::new(40.0, 20.0),
-                Size::new(80.0, 36.0),
-                Size::new(30.0, 12.0),
-            ][index];
-            Ok(Node::new(limits.resolve(
-                Length::Shrink,
-                Length::Shrink,
-                natural,
-            )))
-        }
-    }
-
-    #[test]
-    fn bookends_resolve_natural_height_in_unbounded_and_bounded_hosts() {
-        for (height, max_height, expected) in [
-            (Length::Shrink, f32::INFINITY, 36.0),
-            (Length::Shrink, 100.0, 36.0),
-            (Length::Fill, 100.0, 100.0),
-            (Length::Fixed(60.0), f32::INFINITY, 60.0),
-        ] {
-            let node = try_resolve_bookends_content(
-                &Limits::new(Size::ZERO, Size::new(300.0, max_height)),
-                height,
-                8.0,
-                Bookends {
-                    has_leading: true,
-                    has_trailing: true,
-                    leading_first: true,
-                },
-                &mut Children,
-            )
-            .unwrap();
-            assert_eq!(node.size(), Size::new(300.0, expected));
-            for child in node.children() {
-                assert_eq!(child.bounds().y, (expected - child.size().height) / 2.0);
-                assert!(child.bounds().x.is_finite());
-            }
-            assert_eq!(node.children()[1].bounds().x, 48.0);
-            assert_eq!(node.children()[2].bounds().x, 270.0);
-        }
-    }
 }

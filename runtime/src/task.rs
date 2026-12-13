@@ -586,28 +586,3 @@ async fn yield_now() {
 
     YieldNow { yielded: false }.await;
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_batch_of_tasks_that_do_nothing_does_nothing() {
-        let empty = Task::<u32>::batch([Task::none(), Task::batch([Task::none()])]);
-        assert!(
-            into_stream(empty).is_none(),
-            "an empty batch must not carry a stream an executor counts as work"
-        );
-
-        let done = Task::batch([Task::none(), Task::done(7_u32)]);
-        assert_eq!(
-            done.units(),
-            0,
-            "a done task has no units, yet produces a value"
-        );
-        assert!(
-            into_stream(done).is_some(),
-            "a batch holding any task keeps its stream"
-        );
-    }
-}

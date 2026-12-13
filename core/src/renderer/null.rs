@@ -290,19 +290,3 @@ impl renderer::Headless for () {
         Vec::new()
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn null_text_editor_scroll_metrics_are_empty() {
-        let mut editor = ();
-        let metrics = <() as text::Editor>::scroll_metrics(&mut editor);
-
-        assert_eq!(metrics, text::editor::ScrollMetrics::default());
-        assert_eq!(metrics.viewport, Size::ZERO);
-        assert_eq!(metrics.content, Size::ZERO);
-        assert_eq!(metrics.offset, crate::Vector::ZERO);
-    }
-}

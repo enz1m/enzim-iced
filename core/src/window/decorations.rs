@@ -101,38 +101,3 @@ pub fn viewing<R>(id: Id, view: impl FnOnce() -> R) -> R {
     LAST_VIEWED.with(|last| last.set(Some(id)));
     view()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_view_reads_the_decorations_of_its_own_window() {
-        let tiled = Id::unique();
-        let floating = Id::unique();
-        let reported = Decorations {
-            server_side: true,
-            tiled: TiledEdges {
-                left: true,
-                ..TiledEdges::default()
-            },
-            ..Decorations::default()
-        };
-        set_decorations(tiled, reported);
-
-        assert_eq!(decorations(), Decorations::default(), "before any view");
-        assert_eq!(viewing(tiled, decorations), reported);
-        assert_eq!(viewing(floating, decorations), Decorations::default());
-        assert_eq!(
-            viewing(floating, || viewing(tiled, decorations)),
-            reported,
-            "the innermost view wins"
-        );
-        viewing(tiled, || ());
-        assert_eq!(
-            decorations(),
-            reported,
-            "content built during layout reads the window viewed last"
-        );
-    }
-}

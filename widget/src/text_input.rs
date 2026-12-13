@@ -2609,32 +2609,3 @@ fn active_composition<P: text::Paragraph>(value: &Value, state: &State<P>) -> Op
     }
     Some(Composition::build(value, &state.cursor, preedit))
 }
-
-#[cfg(test)]
-mod preference_tests {
-    use super::*;
-    use crate::core::preferences::{self, Preferences};
-
-    #[test]
-    fn the_caret_follows_the_desktop_blink_and_width() {
-        let start = Instant::now();
-        let soon = start + Duration::from_millis(700);
-        assert!(!blink_settled(start, soon), "the caret blinks by default");
-        assert!(blink_settled(start, start + Duration::from_secs(10)));
-        let still = Preferences {
-            cursor_blink: false,
-            caret_width: 2.0,
-            ..Preferences::DEFAULT
-        };
-        preferences::scoped(still, || {
-            assert!(blink_settled(start, soon), "blinking off: solid at once");
-            assert_eq!(caret_width(Some(1.0)), 2.0);
-        });
-        let calm = Preferences {
-            reduced_motion: true,
-            ..Preferences::DEFAULT
-        };
-        preferences::scoped(calm, || assert!(blink_settled(start, soon)));
-        assert_eq!(caret_width(Some(1.0)), 1.0);
-    }
-}

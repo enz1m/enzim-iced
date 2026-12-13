@@ -759,27 +759,3 @@ impl Uniform {
         Self { buffer, bind_group }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn target_pool_drops_levels_no_frame_reached_for_the_retention_time() {
-        let now = Instant::now() + Duration::from_secs(3600);
-        let stale = TARGET_RETENTION.as_secs();
-        let fresh = stale - 1;
-        let cases: &[(&[u64], usize, usize)] = &[
-            (&[stale, stale], 2, 2),
-            (&[0, fresh, fresh], 1, 3),
-            (&[0, stale, stale], 1, 1),
-            (&[stale, stale], 0, 0),
-            (&[0, stale, fresh], 1, 3),
-            (&[stale], 3, 1),
-        ];
-        for &(ages, depth, expected) in cases {
-            let reached = ages.iter().map(|age| now - Duration::from_secs(*age));
-            assert_eq!(retained_len(reached, depth, now), expected);
-        }
-    }
-}

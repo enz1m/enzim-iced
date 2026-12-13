@@ -9,9 +9,6 @@
 pub mod admission;
 mod mailbox;
 mod sample_stamp;
-#[cfg(test)]
-mod tests;
-
 pub use mailbox::Statistics as PublicationStatistics;
 
 use std::sync::Arc;

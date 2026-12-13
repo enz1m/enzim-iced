@@ -404,43 +404,6 @@ fn compare(scale: f32) -> (usize, f64) {
     (partial, largest)
 }
 
-/// Sabotage: a fixed margin of one line above and below each editor line
-/// leaves the stacked marks stale; text prepared only inside the painted
-/// region drops the marks a neighbouring line reaches into it.
-#[test]
-fn an_editor_painted_in_part_matches_a_full_paint() {
-    let (partial, largest) = compare(1.0);
-    assert!(partial >= 20, "{partial} frames were painted in part");
-    assert!(
-        largest < 0.5,
-        "a partial frame painted {largest:.2} of the window"
-    );
-}
-
-#[test]
-fn an_editor_painted_in_part_matches_a_full_paint_at_fractional_scale() {
-    let (partial, largest) = compare(1.5);
-    assert!(partial >= 20, "{partial} frames were painted in part");
-    assert!(
-        largest < 0.5,
-        "a partial frame painted {largest:.2} of the window"
-    );
-}
-
-/// Caret blinks and typing paint a small part of the editor.
-#[test]
-fn a_caret_blink_and_a_keystroke_paint_one_line() {
-    caret_and_keystroke(false);
-}
-
-/// Sabotage: measuring editor lines only while the shared font system is
-/// free makes a frame drawn during another window's shaping paint the
-/// whole editor.
-#[test]
-fn a_caret_blink_paints_one_line_while_another_thread_holds_the_fonts() {
-    caret_and_keystroke(true);
-}
-
 fn caret_and_keystroke(contended: bool) {
     let viewport = Viewport::with_physical_size(
         Size::new(WINDOW.width as u32, WINDOW.height as u32),

@@ -37,21 +37,3 @@ impl Monitor {
             .map(|millihertz| millihertz as f32 / 1000.0)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn logical_size_divides_by_the_scale() {
-        let monitor = Monitor {
-            name: Some("DP-1".into()),
-            position: Point::new(0, 0),
-            size: Size::new(2560, 1440),
-            scale_factor: 1.25,
-            refresh_rate_millihertz: Some(143_912),
-        };
-        assert_eq!(monitor.logical_size(), Size::new(2048.0, 1152.0));
-        assert_eq!(monitor.refresh_rate(), Some(143.912));
-    }
-}

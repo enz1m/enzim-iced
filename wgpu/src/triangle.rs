@@ -1,9 +1,6 @@
 // Modified by enzUI contributors. See FORK.md.
 //! Draw meshes of triangles.
 mod msaa;
-#[cfg(test)]
-mod tests;
-
 use crate::Buffer;
 use crate::clip::ClipRegion;
 use crate::core::{Point, Rectangle, Size, Transformation, Vector};

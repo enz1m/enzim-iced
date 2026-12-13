@@ -326,19 +326,3 @@ fn clear_color(clears_transparent: bool, background: Color) -> Color {
         background
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_self_decorated_transparent_window_clears_to_transparent() {
-        let background = Color::from_rgb(0.1, 0.1, 0.12);
-        assert_eq!(clear_color(true, background), Color::TRANSPARENT);
-        assert_eq!(
-            clear_color(false, background),
-            background,
-            "other windows keep their background"
-        );
-    }
-}

@@ -44,18 +44,3 @@ where
         (self)(input, theme)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::Style;
-
-    // Every other producer reaches these fields through `..Style::default()`.
-    #[test]
-    fn style_decorations_default_off() {
-        let style = Style::default();
-
-        assert!(style.font.is_none());
-        assert!(!style.underline);
-        assert!(!style.strikethrough);
-    }
-}

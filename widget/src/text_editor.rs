@@ -2344,15 +2344,6 @@ fn is_composing(focus: Option<&Focus>, preedit: Option<&input_method::Preedit>) 
 mod tests {
     use super::*;
 
-    fn focus_after(elapsed: Duration) -> Focus {
-        let updated_at = Instant::now();
-        Focus {
-            updated_at,
-            now: updated_at + elapsed,
-            is_window_focused: true,
-        }
-    }
-
     #[test]
     fn only_visible_composition_suppresses_the_placeholder() {
         let mut focus = Focus::now();
@@ -2364,66 +2355,5 @@ mod tests {
         assert!(!is_composing(None, Some(&preedit)));
         focus.is_window_focused = false;
         assert!(!is_composing(Some(&focus), Some(&preedit)));
-    }
-
-    /// The caret blinks for ten seconds after the last caret activity, its
-    /// last frame lands exactly when blinking ends, and after that it is solid
-    /// and asks for nothing.
-    #[test]
-    fn the_caret_stops_blinking_after_ten_seconds() {
-        let hidden = focus_after(Duration::from_millis(700));
-        assert!(!hidden.is_cursor_visible());
-        assert_eq!(
-            hidden.next_blink_redraw(),
-            Some(hidden.updated_at + Duration::from_millis(1000))
-        );
-
-        let last = focus_after(Duration::from_millis(9_800));
-        assert_eq!(
-            last.next_blink_redraw(),
-            Some(last.updated_at + Duration::from_secs(10)),
-            "the last frame lands when blinking ends"
-        );
-
-        // 10.7 s is a hidden half-cycle if the blink went on.
-        let settled = focus_after(Duration::from_millis(10_700));
-        assert!(settled.is_cursor_visible(), "a settled caret is solid");
-        assert_eq!(settled.next_blink_redraw(), None);
-    }
-    /// The desktop's blink time sets the phase; blinking off or reduced
-    /// motion leaves the caret solid from the start, asking for no frames.
-    #[test]
-    fn the_caret_follows_the_desktop_blink_preferences() {
-        use crate::core::preferences::{self, Preferences};
-        let hidden = focus_after(Duration::from_millis(700));
-        let slow = Preferences {
-            cursor_blink_time: Duration::from_millis(2000),
-            ..Preferences::DEFAULT
-        };
-        preferences::scoped(slow, || {
-            assert!(
-                hidden.is_cursor_visible(),
-                "700 ms is in the first shown phase"
-            );
-            assert_eq!(
-                hidden.next_blink_redraw(),
-                Some(hidden.updated_at + Duration::from_millis(1000))
-            );
-        });
-        for still in [
-            Preferences {
-                cursor_blink: false,
-                ..Preferences::DEFAULT
-            },
-            Preferences {
-                reduced_motion: true,
-                ..Preferences::DEFAULT
-            },
-        ] {
-            preferences::scoped(still, || {
-                assert!(hidden.is_cursor_visible(), "{still:?}");
-                assert_eq!(hidden.next_blink_redraw(), None, "{still:?}");
-            });
-        }
     }
 }

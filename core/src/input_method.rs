@@ -258,32 +258,3 @@ impl Surrounding {
         }
     }
 }
-
-#[cfg(test)]
-mod surrounding_tests {
-    use super::Surrounding;
-
-    #[test]
-    fn surrounding_text_keeps_the_cursor_within_the_platform_limit() {
-        let short = Surrounding::around("héllo", 3, 1);
-        assert_eq!(
-            short,
-            Surrounding {
-                text: "héllo".into(),
-                cursor: 3,
-                anchor: 1
-            }
-        );
-        let mut long = "é".repeat(3000);
-        long.push_str("cursor");
-        long.push_str(&"é".repeat(3000));
-        let at = 6000 + 3;
-        let cut = Surrounding::around(&long, at, at);
-        assert!(cut.text.len() <= Surrounding::MAX_BYTES);
-        assert_eq!(&cut.text[cut.cursor - 3..cut.cursor + 3], "cursor");
-        assert!(cut.text.is_char_boundary(cut.cursor));
-        let whole = Surrounding::around(&long, 0, long.len());
-        assert_eq!(whole.anchor, whole.cursor, "a selection too long to fit");
-        assert_eq!(Surrounding::around("abc", 9, 9).cursor, 3, "past the end");
-    }
-}

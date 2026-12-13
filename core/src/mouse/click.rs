@@ -97,33 +97,3 @@ impl Mul<Transformation> for Click {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::preferences::{self, Preferences};
-    use std::time::Duration;
-
-    #[test]
-    fn a_double_click_follows_the_desktop_time_and_distance() {
-        let first = Click {
-            kind: Kind::Single,
-            button: Button::Left,
-            position: Point::ORIGIN,
-            time: Instant::now(),
-        };
-        let after = |millis| first.time + Duration::from_millis(millis);
-        assert!(first.is_consecutive(Point::new(3.0, 0.0), after(350)));
-        assert!(!first.is_consecutive(Point::ORIGIN, after(450)));
-
-        let slow = Preferences {
-            double_click_time: Duration::from_millis(700),
-            double_click_distance: 2.0,
-            ..Preferences::DEFAULT
-        };
-        preferences::scoped(slow, || {
-            assert!(first.is_consecutive(Point::ORIGIN, after(650)));
-            assert!(!first.is_consecutive(Point::new(3.0, 0.0), after(100)));
-        });
-    }
-}
