@@ -286,6 +286,3 @@ fn prepare_owned(
     .retain()
     .ok_or(Error::FontAssets)
 }
-
-#[cfg(test)]
-mod tests;

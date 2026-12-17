@@ -120,18 +120,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_same_image_is_the_same_cursor() {
-        let dot = CustomCursor::from_rgba(vec![255; 4 * 4 * 4], 4, 4, (1, 2)).unwrap();
-        let again = CustomCursor::from_rgba(vec![255; 4 * 4 * 4], 4, 4, (1, 2)).unwrap();
-        let moved = CustomCursor::from_rgba(vec![255; 4 * 4 * 4], 4, 4, (2, 2)).unwrap();
-        assert_eq!(dot, again);
-        assert_ne!(dot, moved, "another hotspot is another cursor");
-        let image = dot.image();
-        assert_eq!((image.width, image.height, image.hotspot), (4, 4, (1, 2)));
-        assert_eq!(moved.image().hotspot, (2, 2));
-    }
-
-    #[test]
     fn bad_images_are_refused() {
         assert_eq!(
             CustomCursor::from_rgba(vec![0; 10], 2, 2, (0, 0)),

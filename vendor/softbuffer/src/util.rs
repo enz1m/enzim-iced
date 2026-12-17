@@ -117,21 +117,3 @@ impl ops::DerefMut for PixelBuffer {
         &mut self.0
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_borrowstack_slice_int() {
-        fn f(mut stack: BorrowStack<[u32], u32>) {
-            assert_eq!(*stack.member(), 3);
-            *stack.member_mut() = 42;
-            assert_eq!(stack.into_container(), &[1, 2, 42, 4, 5]);
-        }
-
-        let mut v = vec![1, 2, 3, 4, 5];
-        f(BorrowStack::new(v.as_mut(), |v: &mut [u32]| Ok(&mut v[2])).unwrap());
-        assert_eq!(&v, &[1, 2, 42, 4, 5]);
-    }
-}

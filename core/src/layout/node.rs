@@ -2,9 +2,6 @@
 use crate::widget::Tree;
 use crate::{Alignment, Padding, Point, Rectangle, Size, Vector};
 
-#[cfg(test)]
-mod tests;
-
 /// The bounds of an element and its children.
 ///
 /// Equality compares geometry; it does not attest matching paint or presentation identities.

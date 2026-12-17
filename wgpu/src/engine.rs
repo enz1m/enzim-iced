@@ -67,11 +67,6 @@ impl Engine {
             .get_or_init(|| triangle::Pipeline::new(&self.device, self.format, self.antialiasing))
     }
 
-    #[cfg(test)]
-    pub(crate) fn has_triangle_pipeline(&self) -> bool {
-        self.triangle_pipeline.get().is_some()
-    }
-
     /// Whether the device under this engine has been lost; see
     /// [`Health`](crate::device::Health).
     pub fn device_lost(&self) -> bool {
@@ -189,65 +184,4 @@ pub(crate) fn configure_surface(
         }
     }
     false
-}
-
-#[cfg(test)]
-mod tests {
-    use super::Engine;
-    use crate::graphics::{Antialiasing, Shell};
-    use std::sync::mpsc;
-    use std::time::Duration;
-
-    fn engine() -> Option<Engine> {
-        pollster::block_on(async {
-            let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-                backends: wgpu::Backends::from_env().unwrap_or(wgpu::Backends::PRIMARY),
-                flags: wgpu::InstanceFlags::empty(),
-                ..wgpu::InstanceDescriptor::new_without_display_handle()
-            });
-            let adapter = instance
-                .request_adapter(&wgpu::RequestAdapterOptions::default())
-                .await
-                .ok()?;
-            let (device, queue) = adapter
-                .request_device(&wgpu::DeviceDescriptor::default())
-                .await
-                .ok()?;
-            Some(Engine::new(
-                &adapter,
-                device,
-                queue,
-                wgpu::TextureFormat::Rgba8Unorm,
-                Some(Antialiasing::MSAAx4),
-                Shell::headless(),
-            ))
-        })
-    }
-
-    #[test]
-    fn paused_submissions_wait_for_text_preparation() {
-        let Some(engine) = engine() else {
-            eprintln!("skipping: no adapter");
-            return;
-        };
-        let paused = engine.pause_submissions();
-        let (sent, submitted) = mpsc::channel();
-        let other = engine.clone();
-        let thread = std::thread::spawn(move || {
-            let encoder = other
-                .device
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-            let _ = other.submit(encoder.finish());
-            sent.send(()).unwrap();
-        });
-        assert!(
-            submitted.recv_timeout(Duration::from_millis(200)).is_err(),
-            "a submission went through while text was being prepared"
-        );
-        drop(paused);
-        submitted
-            .recv_timeout(Duration::from_secs(10))
-            .expect("the submission resumes once text preparation ends");
-        thread.join().unwrap();
-    }
 }

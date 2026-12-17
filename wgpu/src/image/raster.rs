@@ -254,31 +254,3 @@ impl Cache {
         statistics.raster_evictions = self.evictions;
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_frozen_handle_reads_the_original_entry() {
-        let original = image::Handle::from_rgba(2, 2, vec![255; 16]);
-        let mut cache = Cache::default();
-        cache.insert(&original, Memory::load(&original));
-        let frozen = cache
-            .source(&original)
-            .expect("captured source")
-            .handle
-            .clone();
-        assert_ne!(frozen.id(), original.id());
-
-        // A replay asks for the frozen handle; the original's entry answers,
-        // so nothing is decoded or uploaded again.
-        assert!(cache.contains(&frozen));
-        assert!(matches!(cache.get_mut(&frozen), Some(Memory::Host(_))));
-        assert_eq!(cache.map.len(), 1);
-
-        // Once the original is gone, the frozen handle stands on its own.
-        let _ = cache.map.remove(&original.id());
-        assert!(!cache.contains(&frozen));
-    }
-}

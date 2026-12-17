@@ -158,6 +158,16 @@ impl Renderer {
             let mut alpha_surfaces: Vec<AlphaSurface> = Vec::new();
 
             for layer in self.layers.iter() {
+                // Invisible subtrees and layers outside the repaint need no
+                // intermediate framebuffer. Group IDs are unique per push.
+                let scaled_layer_bounds = layer.bounds * scale_factor;
+                let Some(layer_bounds) = damage_bounds.intersection(&scaled_layer_bounds) else {
+                    continue;
+                };
+                if layer.alpha_groups.iter().any(|group| group.alpha == 0.0) {
+                    continue;
+                }
+
                 let common = alpha_surfaces
                     .iter()
                     .zip(&layer.alpha_groups)
@@ -175,11 +185,6 @@ impl Renderer {
                             .expect("Create alpha layer framebuffer"),
                     });
                 }
-
-                let scaled_layer_bounds = layer.bounds * scale_factor;
-                let Some(layer_bounds) = damage_bounds.intersection(&scaled_layer_bounds) else {
-                    continue;
-                };
 
                 if let Some(surface) = alpha_surfaces.last_mut() {
                     let mut target = surface.pixmap.as_mut();

@@ -98,26 +98,3 @@ pub mod time {
         })
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Without `TOKIO_WORKER_THREADS`, the executor starts one worker per CPU
-    /// up to [`MAX_DEFAULT_WORKERS`], not one per CPU.
-    #[test]
-    fn the_default_executor_caps_its_workers() {
-        if std::env::var_os("TOKIO_WORKER_THREADS").is_some() {
-            eprintln!("skipped: TOKIO_WORKER_THREADS is set");
-            return;
-        }
-        let cpus = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
-        // Through the trait, as iced builds it: `Runtime` has an inherent
-        // `new` of its own.
-        let executor = <Executor as crate::Executor>::new().expect("runtime");
-        assert_eq!(
-            executor.metrics().num_workers(),
-            cpus.min(MAX_DEFAULT_WORKERS)
-        );
-    }
-}

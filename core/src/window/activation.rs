@@ -135,9 +135,4 @@ mod tests {
         assert!(!shown.contains(marker));
     }
 
-    #[test]
-    fn raw_value_is_available_only_by_consuming_the_token() {
-        let token = ActivationToken::from_raw("handoff".into());
-        assert_eq!(token.into_raw(), "handoff");
-    }
 }

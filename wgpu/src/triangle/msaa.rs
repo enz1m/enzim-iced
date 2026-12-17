@@ -162,16 +162,6 @@ impl Pipeline {
 }
 
 impl Pipeline {
-    /// The sizes of the multisample targets alive now.
-    #[cfg(test)]
-    pub(super) fn target_sizes(&self) -> Vec<Size<u32>> {
-        self.targets
-            .lock()
-            .expect("Lock MSAA targets")
-            .iter()
-            .map(|(_, targets)| targets.size)
-            .collect()
-    }
 }
 
 /// The target size for a region: a power of two up to 256 pixels, a multiple

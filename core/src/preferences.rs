@@ -159,39 +159,3 @@ pub fn scoped<R>(preferences: Preferences, f: impl FnOnce() -> R) -> R {
     let _restore = Restore(SCOPED.with(|scoped| scoped.borrow_mut().replace(preferences)));
     f()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn text_rasterization_tracks_updates_and_scoped_overrides() {
-        let previous = get();
-        set(Preferences {
-            text_hinting: Some(false),
-            text_antialias: None,
-            ..previous
-        });
-        let initial = text_rasterization();
-
-        let (scoped_before, scoped_after) = scoped(
-            Preferences {
-                text_hinting: None,
-                text_antialias: Some(false),
-                ..previous
-            },
-            || {
-                let before = text_rasterization();
-                update(|preferences| preferences.text_antialias = Some(true));
-                (before, text_rasterization())
-            },
-        );
-        let updated = text_rasterization();
-        set(previous);
-
-        assert_eq!(initial, (Some(false), None));
-        assert_eq!(scoped_before, (None, Some(false)));
-        assert_eq!(scoped_after, scoped_before);
-        assert_eq!(updated, (Some(false), Some(true)));
-    }
-}

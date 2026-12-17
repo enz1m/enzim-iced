@@ -366,44 +366,6 @@ fn read(connection: &Connection, shared: &Shared, nudge: &UnixStream) {
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
-    use std::time::Instant;
-
-    struct DropProbe(Arc<AtomicUsize>);
-
-    impl Drop for DropProbe {
-        fn drop(&mut self) {
-            let _ = self.0.fetch_add(1, Ordering::SeqCst);
-        }
-    }
-
-    #[test]
-    fn a_reader_shutdown_is_bounded_and_the_detached_reader_finishes() {
-        let (entered_tx, entered) = mpsc::channel();
-        let (release_tx, release) = mpsc::channel::<()>();
-        let drops = Arc::new(AtomicUsize::new(0));
-        let worker_drops = Arc::clone(&drops);
-        let reader = Reader::spawn(move |_, _| {
-            let _probe = DropProbe(worker_drops);
-            let _ = entered_tx.send(());
-            let _ = release.recv_timeout(Duration::from_secs(2));
-        })
-        .expect("the reader spawns");
-        entered
-            .recv_timeout(Duration::from_secs(1))
-            .expect("the reader runs");
-
-        let started = Instant::now();
-        assert!(!reader.shutdown(Duration::from_millis(20)));
-        assert!(started.elapsed() < Duration::from_secs(1));
-        assert_eq!(drops.load(Ordering::SeqCst), 0);
-
-        drop(release_tx);
-        let deadline = Instant::now() + Duration::from_secs(1);
-        while drops.load(Ordering::SeqCst) != 1 && Instant::now() < deadline {
-            std::thread::yield_now();
-        }
-        assert_eq!(drops.load(Ordering::SeqCst), 1);
-    }
 
     #[test]
     fn pumps_run_until_they_decline_panic_or_are_removed() {

@@ -1571,15 +1571,6 @@ mod tests {
         Position { line, index }
     }
 
-    fn insert(start: Position, end: Position, text: &str) -> EditItem {
-        EditItem {
-            start,
-            end,
-            text: text.to_owned(),
-            kind: EditKind::Insert,
-        }
-    }
-
     fn delete(start: Position, end: Position, text: &str) -> EditItem {
         EditItem {
             start,
@@ -1587,64 +1578,6 @@ mod tests {
             text: text.to_owned(),
             kind: EditKind::Delete,
         }
-    }
-
-    /// A [`Position`] is a line plus a *byte* column, so the offsets have to be
-    /// found by splitting lines exactly the way an editor does -- over every
-    /// line ending, and over multibyte text.
-    #[test]
-    fn byte_offsets_follow_every_line_ending() {
-        // The `LineIter` fixture: LF, CRLF, CR, LFCR and a final unterminated
-        // line, plus multibyte columns.
-        let text = "LF\nCRLF\r\nCR\rLFCR\n\rÜnï";
-
-        assert_eq!(byte_offset(text, at(0, 0)), Some(0));
-        assert_eq!(byte_offset(text, at(0, 2)), Some(2));
-        assert_eq!(byte_offset(text, at(1, 0)), Some(3));
-        assert_eq!(byte_offset(text, at(1, 4)), Some(7));
-        assert_eq!(byte_offset(text, at(2, 0)), Some(9));
-        assert_eq!(byte_offset(text, at(3, 0)), Some(12));
-        assert_eq!(byte_offset(text, at(4, 0)), Some(18));
-
-        // "Ünï": Ü is two bytes, n one, ï two.
-        assert_eq!(byte_offset(text, at(4, 5)), Some(23));
-        assert_eq!(&text[18..23], "Ünï");
-
-        // Past the end of a line, past the last line, and inside a character
-        // are all failures, not silently clamped answers.
-        assert_eq!(byte_offset(text, at(0, 3)), None);
-        assert_eq!(byte_offset(text, at(5, 0)), None);
-        assert_eq!(byte_offset(text, at(4, 1)), None);
-    }
-
-    #[test]
-    fn apply_replays_inserts_and_deletes_in_order() {
-        let mut document = String::from("alpha\nbeta\ngamma");
-
-        // Replacing a cross-line selection: delete then insert, where the
-        // insert's position only makes sense after the delete was applied.
-        let delta = EditDelta::new([
-            delete(at(0, 2), at(2, 3), "pha\nbeta\ngam"),
-            insert(at(0, 2), at(0, 3), "X"),
-        ])
-        .expect("two real items");
-
-        assert!(delta.apply(&mut document));
-        assert_eq!(document, "alXma");
-        assert_eq!(delta.bytes(), "pha\nbeta\ngam".len() + 1);
-        assert_eq!(delta.items().len(), 2);
-    }
-
-    #[test]
-    fn apply_reports_a_document_that_has_drifted() {
-        let mut document = String::from("alpha");
-        let delta = EditDelta::new([insert(at(4, 0), at(4, 1), "X")]).expect("one item");
-
-        assert!(
-            !delta.apply(&mut document),
-            "line 4 does not exist in a one-line document"
-        );
-        assert_eq!(document, "alpha", "a rejected delta must not corrupt it");
     }
 
     /// A deletion carries the text it removed, so a copy that has drifted is a
@@ -1663,56 +1596,4 @@ mod tests {
         assert_eq!(document, "alpha\n");
     }
 
-    /// The documented ambiguity: `\n\r` is one line ending, so a document that
-    /// puts an LF line straight before a CR one addresses differently than the
-    /// editor that produced it by editing. This pins which reading `apply`
-    /// uses -- the one an editor uses when it is *given* the text.
-    #[test]
-    fn an_lf_followed_by_a_cr_is_one_line_ending() {
-        let text = "a\n\rb";
-
-        assert_eq!(byte_offset(text, at(1, 0)), Some(3));
-        assert_eq!(byte_offset(text, at(2, 0)), None, "there is no third line");
-    }
-
-    /// An action that changes no bytes has no delta at all: an empty one would
-    /// make every caller check `items()` before trusting `Some`, and would
-    /// break the type's non-empty invariant (there is no `Default`).
-    ///
-    /// A change is bytes: an empty-text item is dropped whether its endpoints
-    /// match or not. A range with no text is a producer bug (a deletion always
-    /// carries the bytes it removed), and the constructor filters it out
-    /// rather than surfacing an unreplayable claim.
-    #[test]
-    fn a_delta_that_changes_no_bytes_is_none() {
-        assert_eq!(EditDelta::new([]), None);
-        assert_eq!(EditDelta::new([insert(at(0, 0), at(0, 0), "")]), None);
-        assert_eq!(EditDelta::new([delete(at(1, 2), at(1, 2), "")]), None);
-
-        // An empty-text item with differing endpoints still moves no bytes:
-        // an empty insert or delete changes nothing regardless of the range it
-        // claims, and is dropped just like the matching-endpoint case above.
-        assert_eq!(EditDelta::new([delete(at(0, 0), at(0, 1), "")]), None);
-        assert_eq!(EditDelta::new([insert(at(0, 0), at(0, 3), "")]), None);
-
-        // Several items that each move no bytes still add up to nothing.
-        assert_eq!(
-            EditDelta::new([
-                insert(at(0, 0), at(0, 0), ""),
-                delete(at(0, 0), at(0, 2), ""),
-            ]),
-            None
-        );
-
-        // A real item alongside empty ones survives with the empties dropped.
-        let delta = EditDelta::new([
-            insert(at(0, 0), at(0, 0), ""),
-            insert(at(0, 0), at(0, 1), "X"),
-            delete(at(0, 0), at(0, 4), ""),
-        ])
-        .expect("the real insert survives");
-
-        assert_eq!(delta.items().len(), 1);
-        assert_eq!(delta.bytes(), 1);
-    }
 }

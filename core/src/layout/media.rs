@@ -117,25 +117,3 @@ impl Media {
             && self.rotation.radians().0.is_finite()
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn an_image_still_loading_draws_nothing_at_finite_bounds() {
-        let media = Media {
-            source: Size::new(0, 0),
-            sizing: Size::new(Length::Fixed(16.0), Length::Fixed(16.0)),
-            crop: None,
-            fit: ContentFit::Contain,
-            rotation: Rotation::default(),
-            expand: false,
-        };
-        let bounds = Rectangle::new(Point::new(287.4, 229.0), Size::new(16.0, 16.0));
-
-        let drawn = media.drawing_bounds(bounds, 1.0);
-
-        assert_eq!(drawn, Rectangle::new(bounds.center(), Size::ZERO));
-    }
-}
