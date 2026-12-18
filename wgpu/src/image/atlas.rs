@@ -11,8 +11,7 @@ pub use layer::Layer;
 
 use allocator::Allocator;
 
-// Small icons share this page. Dedicated raster uploads retain their own size.
-pub const DEFAULT_SIZE: u32 = 1024;
+pub const DEFAULT_SIZE: u32 = 2048;
 pub const MAX_SIZE: u32 = 2048;
 
 use crate::core::Size;
@@ -992,16 +991,34 @@ mod tests {
     }
 
     #[test]
-    fn small_icons_use_one_compact_page_and_large_images_still_fit() {
+    fn shared_atlas_keeps_banners_contiguous_and_splits_oversized_images() {
         let Some(gpu) = gpu() else {
             eprintln!("no adapter available");
             return;
         };
-        let mut atlas = Atlas::new(&gpu.device, gpu.backend, gpu.layout.clone());
+        let mut atlas = Atlas::with_size_and_budget(
+            &gpu.device,
+            gpu.backend,
+            gpu.layout.clone(),
+            DEFAULT_SIZE,
+            DEFAULT_BUDGET_BYTES,
+        );
         assert_eq!(atlas.statistics().allocated_bytes, 0);
         let icon = upload(&gpu, &mut atlas, 24, 24, [255; 4]).unwrap();
-        assert_eq!(atlas.statistics().allocated_bytes, 4 * 1024 * 1024);
-        let wide = upload(&gpu, &mut atlas, 1500, 100, [128; 4]).unwrap();
+        let depth = if gpu.backend == wgpu::Backend::Gl {
+            2
+        } else {
+            1
+        };
+        assert_eq!(atlas.statistics().layers, depth);
+        assert_eq!(
+            atlas.statistics().allocated_bytes,
+            depth as u64 * layer_bytes(DEFAULT_SIZE)
+        );
+        let banner = upload(&gpu, &mut atlas, 1536, 256, [128; 4]).unwrap();
+        assert!(matches!(banner, Entry::Contiguous(_)));
+        atlas.remove(&banner);
+        let wide = upload(&gpu, &mut atlas, DEFAULT_SIZE + 1, 100, [128; 4]).unwrap();
         assert!(matches!(wide, Entry::Fragmented { .. }));
         atlas.remove(&wide);
         atlas.remove(&icon);
