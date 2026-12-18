@@ -11,7 +11,8 @@ pub use layer::Layer;
 
 use allocator::Allocator;
 
-pub const DEFAULT_SIZE: u32 = 2048;
+// Small icons share this page. Dedicated raster uploads retain their own size.
+pub const DEFAULT_SIZE: u32 = 1024;
 pub const MAX_SIZE: u32 = 2048;
 
 use crate::core::Size;
@@ -988,6 +989,23 @@ mod tests {
 
     fn gpu() -> Option<Gpu> {
         gpu_with(wgpu::Backends::all())
+    }
+
+    #[test]
+    fn small_icons_use_one_compact_page_and_large_images_still_fit() {
+        let Some(gpu) = gpu() else {
+            eprintln!("no adapter available");
+            return;
+        };
+        let mut atlas = Atlas::new(&gpu.device, gpu.backend, gpu.layout.clone());
+        assert_eq!(atlas.statistics().allocated_bytes, 0);
+        let icon = upload(&gpu, &mut atlas, 24, 24, [255; 4]).unwrap();
+        assert_eq!(atlas.statistics().allocated_bytes, 4 * 1024 * 1024);
+        let wide = upload(&gpu, &mut atlas, 1500, 100, [128; 4]).unwrap();
+        assert!(matches!(wide, Entry::Fragmented { .. }));
+        atlas.remove(&wide);
+        atlas.remove(&icon);
+        assert_eq!(atlas.statistics().occupied_bytes, 0);
     }
 
     fn new_atlas(gpu: &Gpu, budget: u64) -> Atlas {
