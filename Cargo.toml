@@ -219,8 +219,8 @@ bitflags = "2.0"
 bytemuck = { version = "1.0", features = ["derive"] }
 bytes = "1.6"
 cargo-hot = { version = "0.1", package = "cargo-hot-protocol" }
-cosmic-text = { git = "https://github.com/enz1m/enzim-cosmic-text.git", rev = "b3dadf223afc4769b50f60d3c6ff516716406ee2", version = "0.19" }
-cryoglyph = { git = "https://github.com/enz1m/enzim-cryoglyph.git", rev = "1ab48f81d2819e1d251666891957b3c98399627d" }
+cosmic-text = { git = "https://github.com/enz1m/enzim-cosmic-text.git", rev = "a9610ccc99adf205fe143b41c651529929537d7f", version = "0.19" }
+cryoglyph = { git = "https://github.com/enz1m/enzim-cryoglyph.git", rev = "a4a26f774054a6ab406c05796cf613dfb4c06e1b" }
 futures = { version = "0.3", default-features = false, features = ["std", "async-await"] }
 glam = "0.33.2"
 guillotiere = "0.6"

@@ -561,6 +561,16 @@ impl FontSystem {
         self.version = Version(self.version.0 + 1);
     }
 
+    /// Sets the locale used for script fallback and OpenType localization,
+    /// invalidating paragraph shaping if the locale changed.
+    pub fn set_locale(&mut self, locale: &str) {
+        if self.raw.locale() == locale {
+            return;
+        }
+        self.raw.set_locale(locale.to_owned());
+        self.version = Version(self.version.0 + 1);
+    }
+
     /// Returns an iterator over the family names of all font faces
     /// in the font database.
     pub fn families(&self) -> impl Iterator<Item = &str> {
