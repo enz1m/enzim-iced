@@ -2150,10 +2150,9 @@ impl Weak {
 
 impl PartialEq for Weak {
     fn eq(&self, other: &Self) -> bool {
-        match (self.raw.upgrade(), other.raw.upgrade()) {
-            (Some(p1), Some(p2)) => p1 == p2,
-            _ => false,
-        }
+        // Every edit moves the editor to a new allocation, so the same one
+        // still shows the same text. Another editor may not.
+        self.raw.strong_count() > 0 && self.raw.ptr_eq(&other.raw)
     }
 }
 
@@ -4205,6 +4204,21 @@ mod tests {
             mirror.text, original,
             "the edit before Replace All remains the next undo step"
         );
+    }
+
+    #[test]
+    fn editors_with_other_text_are_not_equal() {
+        let mut one = Editor::with_text("one");
+        let mut two = Editor::with_text("two");
+        layout(&mut one, 300.0);
+        layout(&mut two, 300.0);
+
+        let shown = one.downgrade();
+        assert!(shown == one.downgrade());
+        assert!(shown != two.downgrade());
+
+        let _ = one.perform(Action::Edit(Edit::Insert('!')));
+        assert!(shown != one.downgrade());
     }
 
     #[test]
