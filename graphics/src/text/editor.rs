@@ -877,6 +877,9 @@ impl editor::Editor for Editor {
                         }
                     }
 
+                    // Changed lines below the cursor need a layout as well.
+                    buffer_mut_from_editor(editor).note_encapsulated_line_mutation();
+
                     let cursor = editor.cursor();
                     let selection_start = editor
                         .selection_bounds()
@@ -4202,6 +4205,36 @@ mod tests {
             mirror.text, original,
             "the edit before Replace All remains the next undo step"
         );
+    }
+
+    #[test]
+    fn changed_lines_below_the_cursor_stay_visible() {
+        let mut editor = Editor::with_text("cat one\ntwo\ncat three\nfour");
+        layout(&mut editor, 300.0);
+        let visible = |editor: &Editor| {
+            buffer_from_editor(&editor.internal().editor)
+                .layout_runs()
+                .count()
+        };
+        let replacement = |line| {
+            editor::Replacement::new(
+                Position { line, index: 0 }..Position { line, index: 3 },
+                "dog",
+            )
+        };
+        let batch = ReplaceBatch {
+            replacements: vec![replacement(0), replacement(2)],
+            cursor_after: Cursor {
+                position: Position { line: 0, index: 0 },
+                selection: None,
+            },
+        };
+
+        let _ = editor.perform(Action::Edit(Edit::Replace(Arc::new(batch))));
+        assert_eq!(visible(&editor), 4);
+
+        let _ = editor.perform(Action::Edit(Edit::Undo));
+        assert_eq!(visible(&editor), 4);
     }
 
     /// Validation is all-or-nothing. Sabotage: apply while validating; the
