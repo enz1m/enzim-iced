@@ -9,7 +9,7 @@ commit your application's Cargo.lock.
 | wgpu family | https://github.com/enz1m/enzim-wgpu | `38c09dc3e4d3e6516cd9fadfbb39527fb79c03fc` |
 | cosmic-text | https://github.com/enz1m/enzim-cosmic-text | `6643670aa62e85c9a4a1a6fcb0424b36e2285ee5` |
 | cryoglyph | https://github.com/enz1m/enzim-cryoglyph | `a00feff5bb6c22b34a22516159feeebbbbf44ede` |
-| winit | https://github.com/enz1m/enzim-winit | `405e1caca89357f6da20eafe7ed8abc686567092` |
+| winit | https://github.com/enz1m/enzim-winit | `9919d098658acbe02ed73bea87019152ff535650` |
 | AccessKit family | https://github.com/enz1m/enzim-accesskit | `1ae742395b45ddcf96cdbf5038e7e792ce7e77aa` |
 | zbus family | https://github.com/enz1m/enzim-zbus | `e182645b56d15e637bb6c8144f99ebfa7f900716` |
 
@@ -36,7 +36,7 @@ This is required consumer setup, not something an iced dependency can propagate.
 
 ```toml
 [patch.crates-io]
-winit = { git = "https://github.com/enz1m/enzim-winit.git", rev = "405e1caca89357f6da20eafe7ed8abc686567092" }
+winit = { git = "https://github.com/enz1m/enzim-winit.git", rev = "9919d098658acbe02ed73bea87019152ff535650" }
 zbus = { git = "https://github.com/enz1m/enzim-zbus.git", rev = "e182645b56d15e637bb6c8144f99ebfa7f900716" }
 zbus_macros = { git = "https://github.com/enz1m/enzim-zbus.git", rev = "e182645b56d15e637bb6c8144f99ebfa7f900716" }
 zbus_names = { git = "https://github.com/enz1m/enzim-zbus.git", rev = "e182645b56d15e637bb6c8144f99ebfa7f900716" }
