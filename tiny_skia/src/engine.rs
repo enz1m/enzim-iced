@@ -612,7 +612,7 @@ impl Engine {
             }
             #[cfg(feature = "svg")]
             Image::Vector { svg, bounds, .. } => {
-                let physical_bounds = *bounds * _transformation;
+                let physical_bounds = image.bounds() * _transformation;
 
                 if !_clip_bounds.intersects(&physical_bounds) {
                     return;
@@ -621,22 +621,14 @@ impl Engine {
                 let clip_mask = (_force_mask || !physical_bounds.is_within(&_clip_bounds))
                     .then(|| _clip_mask.get(_clip_bounds, _force_mask));
 
-                let center = physical_bounds.center();
-                let radians = f32::from(svg.rotation);
-
-                let transform = into_transform(_transformation).post_rotate_at(
-                    radians.to_degrees(),
-                    center.x,
-                    center.y,
-                );
-
                 self.vector_pipeline.draw(
                     &svg.handle,
                     svg.color,
                     *bounds,
                     svg.opacity,
                     _pixels,
-                    transform,
+                    into_transform(_transformation),
+                    svg.rotation,
                     clip_mask,
                 );
             }

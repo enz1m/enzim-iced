@@ -1,6 +1,6 @@
 // Modified by enzUI contributors. See FORK.md.
 use crate::core::svg::{Data, Handle};
-use crate::core::{Color, Rectangle, Size};
+use crate::core::{Color, Radians, Rectangle, Size};
 
 use resvg::usvg;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -40,6 +40,7 @@ impl Pipeline {
         opacity: f32,
         pixels: &mut tiny_skia::PixmapMut<'_>,
         transform: Transform,
+        rotation: Radians,
         clip_mask: Option<&tiny_skia::Mask>,
     ) {
         if let Some(image) = self.cache.borrow_mut().draw(
@@ -50,15 +51,34 @@ impl Pipeline {
                 (bounds.height * transform.sy) as u32,
             ),
         ) {
+            let x = (bounds.x * transform.sx) as i32;
+            let y = (bounds.y * transform.sy) as i32;
+
+            // Rotating about the raster's own center keeps quarter turns of a
+            // square icon on whole pixels.
+            let (rotation, quality) = if rotation == Radians(0.0) {
+                (Transform::default(), tiny_skia::FilterQuality::Nearest)
+            } else {
+                (
+                    Transform::from_rotate_at(
+                        f32::from(rotation).to_degrees(),
+                        x as f32 + image.width() as f32 / 2.0,
+                        y as f32 + image.height() as f32 / 2.0,
+                    ),
+                    tiny_skia::FilterQuality::Bilinear,
+                )
+            };
+
             pixels.draw_pixmap(
-                (bounds.x * transform.sx) as i32,
-                (bounds.y * transform.sy) as i32,
+                x,
+                y,
                 image,
                 &tiny_skia::PixmapPaint {
                     opacity,
+                    quality,
                     ..tiny_skia::PixmapPaint::default()
                 },
-                Transform::default(),
+                rotation,
                 clip_mask,
             );
         }
@@ -230,5 +250,32 @@ impl std::fmt::Debug for Cache {
             .field("rasters", &self.rasters)
             .field("raster_hits", &self.raster_hits)
             .finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quarter_turn_moves_the_filled_side() {
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect x="4" width="4" height="8"/></svg>"#;
+        let mut pixmap = tiny_skia::Pixmap::new(8, 8).expect("Create pixmap");
+
+        Pipeline::new().draw(
+            &Handle::from_memory(svg.as_bytes()),
+            None,
+            Rectangle::with_size(Size::new(8.0, 8.0)),
+            1.0,
+            &mut pixmap.as_mut(),
+            Transform::default(),
+            Radians(std::f32::consts::FRAC_PI_2),
+            None,
+        );
+
+        // The right side of the picture faces down after a clockwise turn.
+        let alpha = |x, y| pixmap.pixel(x, y).expect("Pixel in bounds").alpha();
+        assert_eq!((alpha(1, 6), alpha(6, 6)), (255, 255));
+        assert_eq!((alpha(1, 1), alpha(6, 1)), (0, 0));
     }
 }
