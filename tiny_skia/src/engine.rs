@@ -522,16 +522,7 @@ impl Engine {
                 paint,
                 stroke,
             } => {
-                let physical_bounds = {
-                    let bounds = path.bounds();
-
-                    Rectangle {
-                        x: bounds.x() - stroke.width / 2.0,
-                        y: bounds.y() - stroke.width / 2.0,
-                        width: bounds.width() + stroke.width,
-                        height: bounds.height() + stroke.width,
-                    } * transformation
-                };
+                let physical_bounds = primitive.visible_bounds() * transformation;
 
                 if !clip_bounds.intersects(&physical_bounds) {
                     return;
