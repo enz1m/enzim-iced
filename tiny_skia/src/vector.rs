@@ -39,20 +39,16 @@ impl Pipeline {
         bounds: Rectangle,
         opacity: f32,
         pixels: &mut tiny_skia::PixmapMut<'_>,
-        transform: Transform,
         rotation: Radians,
         clip_mask: Option<&tiny_skia::Mask>,
     ) {
         if let Some(image) = self.cache.borrow_mut().draw(
             handle,
             color,
-            Size::new(
-                (bounds.width * transform.sx) as u32,
-                (bounds.height * transform.sy) as u32,
-            ),
+            Size::new(bounds.width as u32, bounds.height as u32),
         ) {
-            let x = (bounds.x * transform.sx) as i32;
-            let y = (bounds.y * transform.sy) as i32;
+            let x = bounds.x as i32;
+            let y = bounds.y as i32;
 
             // Rotating about the raster's own center keeps quarter turns of a
             // square icon on whole pixels.
@@ -268,7 +264,6 @@ mod tests {
             Rectangle::with_size(Size::new(8.0, 8.0)),
             1.0,
             &mut pixmap.as_mut(),
-            Transform::default(),
             Radians(std::f32::consts::FRAC_PI_2),
             None,
         );

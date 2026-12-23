@@ -1,7 +1,9 @@
 // Modified by enzUI contributors. See FORK.md.
 use crate::Primitive;
 use crate::core::renderer::Quad;
-use crate::core::{Background, Color, Gradient, Rectangle, Size, Transformation, Vector};
+use crate::core::{
+    Background, Border, Color, Gradient, Point, Rectangle, Shadow, Size, Transformation, Vector,
+};
 use crate::graphics::{Image, Text};
 use crate::text;
 
@@ -37,13 +39,17 @@ impl Engine {
         // A primitive inside the layer bounds can still overlap a rounded corner.
         force_mask: bool,
     ) {
-        let physical_bounds = quad.bounds * transformation;
+        let quad = &into_physical(quad, transformation);
+        let physical_bounds = quad.bounds;
 
-        if !clip_bounds.intersects(&physical_bounds) {
+        if physical_bounds.width <= 0.0
+            || physical_bounds.height <= 0.0
+            || !clip_bounds.intersects(&physical_bounds)
+        {
             return;
         }
 
-        let transform = into_transform(transformation);
+        let transform = tiny_skia::Transform::identity();
 
         // Make sure the border radius is not larger than the bounds
         let border_width = quad
@@ -70,13 +76,12 @@ impl Engine {
                 y: quad.bounds.y + shadow.offset.y - shadow.blur_radius,
                 width: quad.bounds.width + shadow.blur_radius * 2.0,
                 height: quad.bounds.height + shadow.blur_radius * 2.0,
-            } * transformation;
+            };
 
-            let scale = transformation.scale_factor();
-            let radii = fill_border_radius.map(|radius| radius * scale);
+            let radii = fill_border_radius;
             let half = physical_bounds.size() * 0.5;
-            let offset = shadow.offset * scale;
-            let blur = shadow.blur_radius * scale;
+            let offset = shadow.offset;
+            let blur = shadow.blur_radius;
             let origin = physical_bounds.position();
             let color = into_color(shadow.color);
             let shade = |distance| {
@@ -262,26 +267,20 @@ impl Engine {
             } else {
                 // Draw corners that have too small border radii as having no border radius,
                 // but mask them with the rounded rectangle with the correct border radius.
-                let mut temp_pixmap =
-                    tiny_skia::Pixmap::new(quad.bounds.width as u32, quad.bounds.height as u32)
-                        .unwrap();
+                let origin = Point::new(quad.bounds.x.floor(), quad.bounds.y.floor());
+                let local_bounds = quad.bounds - Vector::new(origin.x, origin.y);
+                let width = (local_bounds.x + local_bounds.width).ceil() as u32;
+                let height = (local_bounds.y + local_bounds.height).ceil() as u32;
 
-                let mut quad_mask =
-                    tiny_skia::Mask::new(quad.bounds.width as u32, quad.bounds.height as u32)
-                        .unwrap();
+                let mut temp_pixmap = tiny_skia::Pixmap::new(width, height).unwrap();
+                let mut quad_mask = tiny_skia::Mask::new(width, height).unwrap();
 
-                let zero_bounds = Rectangle {
-                    x: 0.0,
-                    y: 0.0,
-                    width: quad.bounds.width,
-                    height: quad.bounds.height,
-                };
-                let path = rounded_rectangle(zero_bounds, fill_border_radius);
+                let path = rounded_rectangle(local_bounds, fill_border_radius);
 
                 quad_mask.fill_path(&path, tiny_skia::FillRule::EvenOdd, true, transform);
                 let path_bounds = Rectangle {
-                    x: border_width / 2.0,
-                    y: border_width / 2.0,
+                    x: local_bounds.x + border_width / 2.0,
+                    y: local_bounds.y + border_width / 2.0,
                     width: quad.bounds.width - border_width,
                     height: quad.bounds.height - border_width,
                 };
@@ -304,8 +303,8 @@ impl Engine {
                 );
 
                 pixels.draw_pixmap(
-                    quad.bounds.x as i32,
-                    quad.bounds.y as i32,
+                    origin.x as i32,
+                    origin.y as i32,
                     temp_pixmap.as_ref(),
                     &tiny_skia::PixmapPaint::default(),
                     transform,
@@ -561,16 +560,17 @@ impl Engine {
                 bounds,
                 clip_bounds: local_clip_bounds,
             } => {
-                let physical_bounds = *local_clip_bounds * _transformation;
+                let bounds = whole_edges(*bounds * _transformation);
+                let visible = whole_edges(*local_clip_bounds * _transformation);
 
-                let Some(clip_bounds) = physical_bounds.intersection(&_clip_bounds) else {
+                let Some(clip_bounds) = visible.intersection(&_clip_bounds) else {
                     return;
                 };
 
                 // A framebuffer-sized clip is already enforced by the destination.
                 // Keep both layer and image rounding, even for full-screen images.
-                let radius: [f32; 4] = image.border_radius.into();
-                let visible = *local_clip_bounds;
+                let radius = <[f32; 4]>::from(image.border_radius)
+                    .map(|radius| radius * _transformation.scale_factor());
                 let round_image =
                     radius.iter().any(|r| *r > 0.0) && visible.width > 0.0 && visible.height > 0.0;
                 let full_clip = clip_bounds.x <= 0.0
@@ -586,7 +586,7 @@ impl Engine {
                         &rounded_rectangle(visible, radius.map(|r| r.min(limit))),
                         tiny_skia::FillRule::Winding,
                         true,
-                        into_transform(_transformation),
+                        tiny_skia::Transform::identity(),
                     );
                     mask
                 });
@@ -594,16 +594,13 @@ impl Engine {
                 let center = bounds.center();
                 let radians = f32::from(image.rotation);
 
-                let transform = into_transform(_transformation).pre_rotate_at(
-                    radians.to_degrees(),
-                    center.x,
-                    center.y,
-                );
+                let transform =
+                    tiny_skia::Transform::from_rotate_at(radians.to_degrees(), center.x, center.y);
 
                 self.raster_pipeline.draw(
                     &image.handle,
                     image.filter_method,
-                    *bounds,
+                    bounds,
                     image.opacity,
                     _pixels,
                     transform,
@@ -612,7 +609,8 @@ impl Engine {
             }
             #[cfg(feature = "svg")]
             Image::Vector { svg, bounds, .. } => {
-                let physical_bounds = image.bounds() * _transformation;
+                let bounds = whole_edges(*bounds * _transformation);
+                let physical_bounds = bounds.rotate(svg.rotation);
 
                 if !_clip_bounds.intersects(&physical_bounds) {
                     return;
@@ -624,10 +622,9 @@ impl Engine {
                 self.vector_pipeline.draw(
                     &svg.handle,
                     svg.color,
-                    *bounds,
+                    bounds,
                     svg.opacity,
                     _pixels,
-                    into_transform(_transformation),
                     svg.rotation,
                     clip_mask,
                 );
@@ -657,6 +654,39 @@ impl Engine {
 pub fn into_color(color: Color) -> tiny_skia::Color {
     tiny_skia::Color::from_rgba(color.b, color.g, color.r, color.a)
         .expect("Convert color from iced to tiny_skia")
+}
+
+/// Rounds both edges of physical `bounds` like the hardware renderer, so shapes
+/// that share an edge neither overlap nor leave a gap. The nudge keeps an edge
+/// computed just below a half pixel with the neighbour that got it exactly.
+pub(crate) fn whole_edges(bounds: Rectangle) -> Rectangle {
+    const NUDGE: f32 = 0.001;
+
+    (bounds + Vector::new(NUDGE, NUDGE)).round()
+}
+
+fn into_physical(quad: &Quad, transformation: Transformation) -> Quad {
+    let scale = transformation.scale_factor();
+    let bounds = quad.bounds * transformation;
+
+    Quad {
+        bounds: if quad.snap {
+            whole_edges(bounds)
+        } else {
+            bounds
+        },
+        border: Border {
+            width: quad.border.width * scale,
+            radius: quad.border.radius * scale,
+            ..quad.border
+        },
+        shadow: Shadow {
+            offset: quad.shadow.offset * scale,
+            blur_radius: quad.shadow.blur_radius * scale,
+            ..quad.shadow
+        },
+        ..*quad
+    }
 }
 
 fn into_transform(transformation: Transformation) -> tiny_skia::Transform {

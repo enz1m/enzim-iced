@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 - Copy only changed regions into reused Vulkan Wayland swapchain images on Intel Mesa and NVIDIA proprietary drivers. Set `ICED_DISABLE_PARTIAL_PRESENT=1` to force full copies.
+- Round images, icons and snapped quads to whole pixels in the software renderer, so shapes that touch leave no gap.
 
 ## [0.14.0] - 2025-12-07
 ### Added

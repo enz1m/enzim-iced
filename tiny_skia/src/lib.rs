@@ -174,7 +174,7 @@ impl Renderer {
             for layer in self.layers.iter() {
                 // Invisible subtrees and layers outside the repaint need no
                 // intermediate framebuffer. Group IDs are unique per push.
-                let scaled_layer_bounds = layer.bounds * scale_factor;
+                let scaled_layer_bounds = engine::whole_edges(layer.bounds * scale_factor);
                 let Some(layer_bounds) = damage_bounds.intersection(&scaled_layer_bounds) else {
                     continue;
                 };
@@ -683,5 +683,49 @@ mod tests {
 
         let left = pixels.pixels().chunks(48).flat_map(|row| &row[..24]);
         assert!(left.into_iter().all(|pixel| pixel.red() == 0));
+    }
+
+    #[cfg(feature = "image")]
+    #[test]
+    fn touching_shapes_leave_no_gap() {
+        use crate::core::image::{Handle, Renderer as _};
+
+        let size = Size::new(24, 24);
+        let scale = renderer::Scale {
+            window: 1.5,
+            application: 1.0,
+        };
+        let viewport = Viewport::with_physical_size(size, scale);
+        let screen = Rectangle::with_size(viewport.logical_size());
+        let mut renderer = Renderer::new(renderer::Settings::default());
+        let mut pixels = tiny_skia::Pixmap::new(size.width, size.height).expect("Create pixmap");
+        let mut mask = tiny_skia::Mask::new(size.width, size.height).expect("Create mask");
+        let tile = Handle::from_rgba(2, 2, vec![255; 16]);
+
+        renderer.reset(screen);
+        for (x, width) in [(0.0, 5.5), (5.5, 10.5)] {
+            let bounds = Rectangle::new(Point::new(x, 0.0), Size::new(width, 8.0));
+            renderer.fill_quad(
+                renderer::Quad {
+                    bounds,
+                    snap: true,
+                    ..renderer::Quad::default()
+                },
+                Color::WHITE,
+            );
+        }
+        for (x, width) in [(0.0, 8.0), (7.999_999_5, 8.0)] {
+            let bounds = Rectangle::new(Point::new(x, 8.0), Size::new(width, 8.0));
+            renderer.draw_image((&tile).into(), bounds, screen);
+        }
+        renderer.draw(
+            &mut pixels.as_mut(),
+            &mut mask,
+            &viewport,
+            &[screen],
+            Color::BLACK,
+        );
+
+        assert!(pixels.pixels().iter().all(|pixel| pixel.red() == 255));
     }
 }
