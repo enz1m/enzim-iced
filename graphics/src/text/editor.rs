@@ -486,6 +486,15 @@ impl editor::Editor for Editor {
         })))
     }
 
+    fn can_undo(&self) -> bool {
+        self.internal().history.current > 0
+    }
+
+    fn can_redo(&self) -> bool {
+        let history = &self.internal().history;
+        history.current < history.changes.len()
+    }
+
     fn is_empty(&self) -> bool {
         let buffer = self.buffer();
 

@@ -105,6 +105,7 @@ where
     placeholder: String,
     value: Value,
     is_secure: bool,
+    is_secret: bool,
     /// enzICED: the first click into the unfocused input selects it all.
     select_all_on_focus: bool,
     purpose: input_method::Purpose,
@@ -142,6 +143,7 @@ where
             placeholder: String::from(placeholder),
             value: Value::new(value),
             is_secure: false,
+            is_secret: false,
             select_all_on_focus: false,
             purpose: input_method::Purpose::Normal,
             font: None,
@@ -186,6 +188,19 @@ where
     pub fn secure(mut self, is_secure: bool) -> Self {
         self.is_secure = is_secure;
         self
+    }
+
+    /// Keeps the value of the [`TextInput`] inside it even while it is shown,
+    /// such as a revealed password: it cannot be copied, cut or dragged out,
+    /// and its selection and text are not offered to the platform. A
+    /// [`secure`](Self::secure) input always does this.
+    pub fn secret(mut self, is_secret: bool) -> Self {
+        self.is_secret = is_secret;
+        self
+    }
+
+    fn keeps_secret(&self) -> bool {
+        self.is_secure || self.is_secret
     }
 
     /// Sets the message that should be produced when some text is typed into
@@ -490,13 +505,13 @@ where
 
     /// Offers a finished selection as the primary selection, the text a
     /// middle click pastes elsewhere. A selection still being dragged, an
-    /// unchanged one and a secure field's are not offered.
+    /// unchanged one and a secret are not offered.
     fn offer_primary_selection(
         &self,
         state: &mut State<Renderer::Paragraph>,
         shell: &mut Shell<'_, Message>,
     ) {
-        if self.is_secure || state.is_focused.is_none() || state.is_dragging.is_some() {
+        if self.keeps_secret() || state.is_focused.is_none() || state.is_dragging.is_some() {
             return;
         }
         let selected = state
@@ -596,7 +611,7 @@ where
                             }
                             .unwrap_or(0);
 
-                            let in_selection = !self.is_secure
+                            let in_selection = !self.keeps_secret()
                                 && !state.keyboard_modifiers.shift()
                                 && crate::core::text::selection_drag::is_available()
                                 && state.cursor.selection(&self.value).is_some_and(
@@ -848,7 +863,7 @@ where
                     let modifiers = state.keyboard_modifiers;
 
                     match key.to_latin(*physical_key) {
-                        Some('c') if state.keyboard_modifiers.command() && !self.is_secure => {
+                        Some('c') if state.keyboard_modifiers.command() && !self.keeps_secret() => {
                             if let Some((start, end)) = state.cursor.selection(&self.value) {
                                 shell.write_clipboard(clipboard::Content::Text(
                                     self.value.select(start, end).to_string(),
@@ -858,7 +873,7 @@ where
                             shell.capture_event();
                             return;
                         }
-                        Some('x') if state.keyboard_modifiers.command() && !self.is_secure => {
+                        Some('x') if state.keyboard_modifiers.command() && !self.keeps_secret() => {
                             let Some(on_input) = &self.on_input else {
                                 return;
                             };
@@ -1026,6 +1041,12 @@ where
                             update_cache(state, &self.value);
                         }
                         keyboard::Key::Named(key::Named::Delete) => {
+                            // The other shortcut for Cut.
+                            if self.keeps_secret() && modifiers == keyboard::Modifiers::SHIFT {
+                                shell.capture_event();
+                                return;
+                            }
+
                             let Some(on_input) = &self.on_input else {
                                 return;
                             };
@@ -1445,10 +1466,9 @@ where
         }
     }
 
-    /// The text around the cursor, for the input method; none for a secure
-    /// field.
+    /// The text around the cursor, for the input method; none for a secret.
     fn surrounding(&self, state: &State<Renderer::Paragraph>) -> Option<input_method::Surrounding> {
-        if self.is_secure {
+        if self.keeps_secret() {
             return None;
         }
         let (anchor, cursor) = match state.cursor.state(&self.value) {
@@ -1509,7 +1529,7 @@ where
                 Point::new(x, text_bounds.y),
                 Size::new(1.0, text_bounds.height),
             ),
-            purpose: if self.is_secure {
+            purpose: if self.keeps_secret() {
                 input_method::Purpose::Secure
             } else {
                 self.purpose
@@ -2144,6 +2164,25 @@ impl<P: text::Paragraph> operation::TextInput for State<P> {
         Some(AccessibleText {
             lines: vec![line],
             selection: Some(selection),
+        })
+    }
+
+    fn available_edits(&self) -> Option<operation::text_input::AvailableEdits> {
+        let value = Value::new(self.value.content());
+        // A value the application changed drops the history on the next edit.
+        let own = self
+            .history
+            .expected
+            .as_deref()
+            .is_none_or(|expected| expected == self.value.content());
+        Some(operation::text_input::AvailableEdits {
+            undo: own && !self.history.undo.is_empty(),
+            redo: own && !self.history.redo.is_empty(),
+            selection: matches!(
+                self.cursor.state(&value),
+                cursor::State::Selection { start, end } if start != end
+            ),
+            text: !value.is_empty(),
         })
     }
 }

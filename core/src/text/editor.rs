@@ -49,6 +49,16 @@ pub trait Editor: Sized + Default {
         None
     }
 
+    /// Whether the [`Editor`] has an edit to undo.
+    fn can_undo(&self) -> bool {
+        true
+    }
+
+    /// Whether the [`Editor`] has an undone edit to redo.
+    fn can_redo(&self) -> bool {
+        true
+    }
+
     /// Returns the current selected text of the [`Editor`].
     fn copy(&self) -> Option<String>;
 
@@ -1559,6 +1569,17 @@ impl<T: Editor> TextInput for T {
         Some(AccessibleText {
             lines,
             selection: Some(selection),
+        })
+    }
+
+    fn available_edits(&self) -> Option<crate::widget::operation::text_input::AvailableEdits> {
+        Some(crate::widget::operation::text_input::AvailableEdits {
+            undo: self.can_undo(),
+            redo: self.can_redo(),
+            selection: self
+                .selection_range()
+                .is_some_and(|range| range.start != range.end),
+            text: self.line_count() > 1 || self.line(0).is_some_and(|line| !line.text.is_empty()),
         })
     }
 }

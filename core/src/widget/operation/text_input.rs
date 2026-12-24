@@ -32,6 +32,25 @@ pub trait TextInput {
     fn accessible_text(&self) -> Option<AccessibleText> {
         None
     }
+
+    /// The edit commands that would do something now, for an edit menu
+    /// (enzICED). `None` when the input does not report them.
+    fn available_edits(&self) -> Option<AvailableEdits> {
+        None
+    }
+}
+
+/// Which edit commands a text input can carry out now (enzICED).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct AvailableEdits {
+    /// There is an edit to undo.
+    pub undo: bool,
+    /// There is an undone edit to redo.
+    pub redo: bool,
+    /// Text is selected, so it can be cut, copied or deleted.
+    pub selection: bool,
+    /// There is text to select.
+    pub text: bool,
 }
 
 /// The text of an input as assistive technology reads it (enzICED): its
