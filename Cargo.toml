@@ -264,7 +264,7 @@ wasmtimer = "0.4.2"
 web-sys = "0.3.104"
 web-time = "1.1"
 wgpu = { git = "https://github.com/enz1m/enzim-wgpu.git", rev = "d75a19b3e11b8ef7395c7796700547c7e7c68887", version = "30", default-features = false, features = ["std", "wgsl"] }
-winit = { git = "https://github.com/enz1m/enzim-winit.git", rev = "d8b896e1533a04b4a08a0491b577402cded11933", default-features = false, features = ["rwh_06"] }
+winit = { git = "https://github.com/enz1m/enzim-winit.git", rev = "bebc72558b1dd3318db5d6f8857004ba56a3a1e7", default-features = false, features = ["rwh_06"] }
 
 [workspace.lints.rust]
 rust_2018_idioms = { level = "deny", priority = -1 }
@@ -297,7 +297,7 @@ broken_intra_doc_links = "forbid"
 # The AccessKit adapter and iced must share one winit Window type.
 # Copy these patches to the consumer workspace root when enabling accessibility.
 [patch.crates-io]
-winit = { git = "https://github.com/enz1m/enzim-winit.git", rev = "d8b896e1533a04b4a08a0491b577402cded11933" }
+winit = { git = "https://github.com/enz1m/enzim-winit.git", rev = "bebc72558b1dd3318db5d6f8857004ba56a3a1e7" }
 zbus = { git = "https://github.com/enz1m/enzim-zbus.git", rev = "e182645b56d15e637bb6c8144f99ebfa7f900716" }
 zbus_macros = { git = "https://github.com/enz1m/enzim-zbus.git", rev = "e182645b56d15e637bb6c8144f99ebfa7f900716" }
 zbus_names = { git = "https://github.com/enz1m/enzim-zbus.git", rev = "e182645b56d15e637bb6c8144f99ebfa7f900716" }
