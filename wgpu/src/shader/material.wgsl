@@ -102,6 +102,8 @@ fn rim_height(inside: f32, rim: f32) -> f32 {
 const SLOPE_STEP: f32 = 2.0;
 const CENTRE_PULL: f32 = 4.0;
 const CHROMA_PER_DISPERSION: f32 = 36.0;
+// Depth, in logical pixels, of the strip that takes several samples.
+const RIM_SAMPLED: f32 = 6.0;
 
 // sRGB transfer regardless of the target's encoding, for light that must add
 // in perceptual rather than linear terms.
@@ -171,6 +173,85 @@ fn encode(c: vec3<f32>) -> vec3<f32> {
     return select(1.055 * pow(v, vec3<f32>(1.0 / 2.4)) - 0.055, v * 12.92, v <= vec3<f32>(0.0031308));
 }
 
+// How the slab bends the light at one point.
+struct Bend {
+    // Where the green channel samples, and how far red and blue sit from it.
+    base: vec2<f32>,
+    fringe: vec2<f32>,
+    inward: vec2<f32>,
+    surface: vec3<f32>,
+    rim: f32,
+    depth_in: f32,
+    edge: f32,
+};
+
+fn bend_at(texel: vec2<f32>) -> Bend {
+    let scale = max(u.surface.z, 0.0001);
+    let short_half = min(u.region.z, u.region.w);
+    // Shoutout to github.com/ybouane/liquidglass (MIT): this follows its
+    // WebGL glass closely. A slab
+    // whose edge is a quarter circle of radius `rim` (its `zRadius`),
+    // refraction along that edge's slope, and light added in encoded values.
+    // Unlike there, the rim is capped at the shape's short half: a control
+    // thinner than twice its rim would otherwise reach its centre line still
+    // sloping, with the slopes from opposite edges meeting there head on, and
+    // the image would jump along that line. Capped, a pill is rounded all the
+    // way across and flat exactly at its centre, at any size.
+    // A zero bevel is a flat filter, including its lighting and centre pull.
+    let flat = u.shape.y <= 0.0;
+    let rim = select(max(min(u.shape.y, short_half), scale), 0.0, flat);
+    // Distance from the true silhouette; direction from a field rounded at
+    // least as much as the rim, so the edge does not crease at the corners.
+    let d = max(-sdf(texel), 0.0);
+    let lens_radius = min(max(u.shape.x, rim), short_half);
+    let step = SLOPE_STEP * scale;
+    let field = vec2<f32>(
+        lens_sdf(texel + vec2<f32>(step, 0.0), lens_radius) - lens_sdf(texel - vec2<f32>(step, 0.0), lens_radius),
+        lens_sdf(texel + vec2<f32>(0.0, step), lens_radius) - lens_sdf(texel - vec2<f32>(0.0, step), lens_radius),
+    );
+    let inward = -field / max(length(field), 0.00001);
+    // The edge's slope (`rim_slope`'s twin), pointing inward, and the normal.
+    let slope = inward * (rim_height(d + step, rim) - rim_height(d - step, rim)) / (2.0 * step);
+    let surface = normalize(vec3<f32>(-slope, 1.0));
+    let depth_in = select(smoothstep(0.0, max(rim, scale), d), 0.0, flat);
+
+    // Biconvex refraction: entry, exit and the path through the slab, with
+    // `optical_depth × 0.75` standing in for the library's 30 px.
+    let index = u.optics.y;
+    let gain = u.optics.x;
+    let depth = u.shape.z;
+    let thickness = rim_height(d, rim) / max(rim, scale);
+    let bend = slope * max(1.0 - 1.0 / max(index, 1.0), 0.0) * gain * depth * 0.75
+        * (2.0 + 0.5 * thickness);
+    let to_centre = (u.region.xy - texel) / max(u.region.zw, vec2<f32>(1.0));
+    let pull = to_centre * CENTRE_PULL * gain * scale * depth_in;
+    let base = texel + bend + pull;
+
+    // Chromatic aberration along the normal, strongest near the edge.
+    let edge = smoothstep(short_half * 0.35, 0.0, d);
+    let fringe = surface.xy * (u.optics.z * CHROMA_PER_DISPERSION * (edge * 0.7 + 0.3)) * scale;
+
+    return Bend(base, fringe, inward, surface, rim, depth_in, edge);
+}
+
+// The bent backdrop: straight colour, and the coverage of the green channel's
+// sample, which describes this fragment's backdrop.
+fn bent(at: Bend) -> vec4<f32> {
+    let center_sample = filtered(within_region(at.base));
+    return vec4<f32>(
+        straight(filtered(within_region(at.base + at.fringe))).r,
+        straight(center_sample).g,
+        straight(filtered(within_region(at.base - at.fringe))).b,
+        clamp(center_sample.a, 0.0, 1.0),
+    );
+}
+
+// The bent backdrop at `texel`, its colour multiplied by its coverage.
+fn weighed(texel: vec2<f32>) -> vec4<f32> {
+    let sample = bent(bend_at(texel));
+    return vec4<f32>(sample.rgb * sample.a, sample.a);
+}
+
 // The region's own rectangle, one pixel proud for the antialiased silhouette.
 @vertex
 fn vs_region(@builtin(vertex_index) index: u32) -> Varying {
@@ -211,59 +292,30 @@ fn fs_material(input: Varying) -> @location(0) vec4<f32> {
 
     let inside = max(-signed, 0.0);
     let scale = max(u.surface.z, 0.0001);
-    let short_half = min(u.region.z, u.region.w);
-    // Shoutout to github.com/ybouane/liquidglass (MIT): this follows its
-    // WebGL glass closely. A slab
-    // whose edge is a quarter circle of radius `rim` (its `zRadius`),
-    // refraction along that edge's slope, and light added in encoded values.
-    // Unlike there, the rim is capped at the shape's short half: a control
-    // thinner than twice its rim would otherwise reach its centre line still
-    // sloping, with the slopes from opposite edges meeting there head on, and
-    // the image would jump along that line. Capped, a pill is rounded all the
-    // way across and flat exactly at its centre, at any size.
-    // A zero bevel is a flat filter, including its lighting and centre pull.
     let flat = u.shape.y <= 0.0;
-    let rim = select(max(min(u.shape.y, short_half), scale), 0.0, flat);
-    // Distance from the true silhouette; direction from a field rounded at
-    // least as much as the rim, so the edge does not crease at the corners.
+    let at = bend_at(texel);
+    let rim = at.rim;
+    let depth_in = at.depth_in;
+    let edge = at.edge;
+    let surface = at.surface;
+    let inward = at.inward;
     let d = inside;
-    let lens_radius = min(max(u.shape.x, rim), short_half);
-    let step = SLOPE_STEP * scale;
-    let field = vec2<f32>(
-        lens_sdf(texel + vec2<f32>(step, 0.0), lens_radius) - lens_sdf(texel - vec2<f32>(step, 0.0), lens_radius),
-        lens_sdf(texel + vec2<f32>(0.0, step), lens_radius) - lens_sdf(texel - vec2<f32>(0.0, step), lens_radius),
-    );
-    let inward = -field / max(length(field), 0.00001);
-    // The edge's slope (`rim_slope`'s twin), pointing inward, and the normal.
-    let slope = inward * (rim_height(d + step, rim) - rim_height(d - step, rim)) / (2.0 * step);
-    let surface = normalize(vec3<f32>(-slope, 1.0));
-    let depth_in = select(smoothstep(0.0, max(rim, scale), d), 0.0, flat);
 
-    // Biconvex refraction: entry, exit and the path through the slab, with
-    // `optical_depth × 0.75` standing in for the library's 30 px.
-    let index = u.optics.y;
-    let gain = u.optics.x;
-    let depth = u.shape.z;
-    let thickness = rim_height(d, rim) / max(rim, scale);
-    let bend = slope * max(1.0 - 1.0 / max(index, 1.0), 0.0) * gain * depth * 0.75
-        * (2.0 + 0.5 * thickness);
-    let to_centre = (u.region.xy - texel) / max(u.region.zw, vec2<f32>(1.0));
-    let pull = to_centre * CENTRE_PULL * gain * scale * depth_in;
-    let base = texel + bend + pull;
-
-    // Chromatic aberration along the normal, strongest near the edge.
-    let edge = smoothstep(short_half * 0.35, 0.0, d);
-    let fringe = surface.xy * (u.optics.z * CHROMA_PER_DISPERSION * (edge * 0.7 + 0.3)) * scale;
-
-    // The green channel's sample is the one whose coverage describes this
-    // fragment's backdrop; red and blue sit either side of it.
-    let center_sample = filtered(within_region(base));
-    let backdrop_alpha = clamp(center_sample.a, 0.0, 1.0);
-    var color = vec3<f32>(
-        straight(filtered(within_region(base + fringe))).r,
-        straight(center_sample).g,
-        straight(filtered(within_region(base - fringe))).b,
-    );
+    // Along the silhouette one pixel spans many of the backdrop's. Unblurred,
+    // a single sample there draws broken lines, so four are averaged, each
+    // weighed by its coverage.
+    var backdrop: vec4<f32>;
+    if !flat && u.optics.w < 0.001 && d < RIM_SAMPLED * scale {
+        let sum = weighed(texel + vec2<f32>(-0.375, -0.125))
+            + weighed(texel + vec2<f32>(0.125, -0.375))
+            + weighed(texel + vec2<f32>(0.375, 0.125))
+            + weighed(texel + vec2<f32>(-0.125, 0.375));
+        backdrop = vec4<f32>(sum.rgb / max(sum.a, 0.0001), 0.25 * sum.a);
+    } else {
+        backdrop = bent(at);
+    }
+    let backdrop_alpha = backdrop.a;
+    var color = backdrop.rgb;
     // The library keeps up to 15% of the unfiltered image at the rim; here
     // the frost stays even from rim to face, which reads better on wide,
     // square-ended surfaces.
@@ -273,7 +325,7 @@ fn fs_material(input: Varying) -> @location(0) vec4<f32> {
         let spill = straight(textureSampleLevel(
             diffused_texture,
             linear_sampler,
-            source_uv(within_region(base)),
+            source_uv(within_region(at.base)),
             0.0,
         ));
         let reach = max(rim, 2.0 * u.color.w);
