@@ -115,6 +115,13 @@ fn srgb_decode(c: vec3<f32>) -> vec3<f32> {
     return select(pow((v + 0.055) / 1.055, vec3<f32>(2.4)), v / 12.92, v <= vec3<f32>(0.04045));
 }
 
+// `texel` kept within the region. Along the rim of a thin control the bend is
+// longer than the control is deep, and colours from beyond its far side would
+// show as a stray line along the near one.
+fn within_region(texel: vec2<f32>) -> vec2<f32> {
+    return clamp(texel, u.region.xy - u.region.zw, u.region.xy + u.region.zw);
+}
+
 fn source_uv(texel: vec2<f32>) -> vec2<f32> {
     return (texel - u.policy.yz) / vec2<f32>(textureDimensions(source_texture));
 }
@@ -250,12 +257,12 @@ fn fs_material(input: Varying) -> @location(0) vec4<f32> {
 
     // The green channel's sample is the one whose coverage describes this
     // fragment's backdrop; red and blue sit either side of it.
-    let center_sample = filtered(base);
+    let center_sample = filtered(within_region(base));
     let backdrop_alpha = clamp(center_sample.a, 0.0, 1.0);
     var color = vec3<f32>(
-        straight(filtered(base + fringe)).r,
+        straight(filtered(within_region(base + fringe))).r,
         straight(center_sample).g,
-        straight(filtered(base - fringe)).b,
+        straight(filtered(within_region(base - fringe))).b,
     );
     // The library keeps up to 15% of the unfiltered image at the rim; here
     // the frost stays even from rim to face, which reads better on wide,
@@ -266,7 +273,7 @@ fn fs_material(input: Varying) -> @location(0) vec4<f32> {
         let spill = straight(textureSampleLevel(
             diffused_texture,
             linear_sampler,
-            source_uv(base),
+            source_uv(within_region(base)),
             0.0,
         ));
         let reach = max(rim, 2.0 * u.color.w);
