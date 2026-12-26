@@ -49,7 +49,8 @@ pub struct Material {
     /// Gain applied to the refracted displacement; `0.0` removes refraction
     /// without removing the blur.
     pub refraction: f32,
-    /// Lateral width of the refracting bevel, measured inward.
+    /// Lateral width of the refracting bevel, measured inward. At `0.0` a
+    /// refracting material is liquid glass; see [`is_liquid`](Self::is_liquid).
     pub bevel_width: f32,
     /// Refractive index of the slab. `1.0` or below does not refract.
     pub index_of_refraction: f32,
@@ -110,6 +111,12 @@ impl Material {
     /// Whether this material displaces the backdrop at all.
     pub fn refracts(&self) -> bool {
         self.refraction > 0.0 && self.index_of_refraction > 1.0 && self.optical_depth > 0.0
+    }
+
+    /// Whether this is liquid glass: a face without a bevel that still
+    /// refracts, so its whole surface bends the backdrop in uneven folds.
+    pub fn is_liquid(&self) -> bool {
+        self.bevel_width <= 0.0 && self.refraction > 0.0 && self.optical_depth > 0.0
     }
 
     /// Clamps blur to the renderer's limit, returning `None` if unsupported.
@@ -190,6 +197,15 @@ impl Material {
     pub fn max_displacement(&self, size: Size) -> f32 {
         if Self::short_half(size) <= 0.0 {
             return 0.0;
+        }
+
+        // The folds are lower on a thin surface, as in the shader.
+        if self.is_liquid() {
+            let thin = (Self::short_half(size) / 110.0).clamp(0.3, 1.0);
+            return self.refraction.abs()
+                * self.optical_depth
+                * thin
+                * (1.0 + self.dispersion.max(0.0));
         }
 
         let rim = self.effective_bevel_width(size);

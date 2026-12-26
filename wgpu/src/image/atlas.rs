@@ -932,6 +932,41 @@ mod tests {
         gpu_with(wgpu::Backends::all())
     }
 
+    #[test]
+    fn shared_atlas_keeps_banners_contiguous_and_splits_oversized_images() {
+        let Some(gpu) = gpu() else {
+            eprintln!("no adapter available");
+            return;
+        };
+        let mut atlas = Atlas::with_size_and_budget(
+            &gpu.device,
+            gpu.backend,
+            gpu.layout.clone(),
+            DEFAULT_SIZE,
+            DEFAULT_BUDGET_BYTES,
+        );
+        assert_eq!(atlas.statistics().allocated_bytes, 0);
+        let icon = upload(&gpu, &mut atlas, 24, 24, [255; 4]).unwrap();
+        let depth = if gpu.backend == wgpu::Backend::Gl {
+            2
+        } else {
+            1
+        };
+        assert_eq!(atlas.statistics().layers, depth);
+        assert_eq!(
+            atlas.statistics().allocated_bytes,
+            depth as u64 * layer_bytes(DEFAULT_SIZE)
+        );
+        let banner = upload(&gpu, &mut atlas, 1536, 256, [128; 4]).unwrap();
+        assert!(matches!(banner, Entry::Contiguous(_)));
+        atlas.remove(&banner);
+        let wide = upload(&gpu, &mut atlas, DEFAULT_SIZE + 1, 100, [128; 4]).unwrap();
+        assert!(matches!(wide, Entry::Fragmented { .. }));
+        atlas.remove(&wide);
+        atlas.remove(&icon);
+        assert_eq!(atlas.statistics().occupied_bytes, 0);
+    }
+
     fn new_atlas(gpu: &Gpu, budget: u64) -> Atlas {
         Atlas::with_size_and_budget(&gpu.device, gpu.backend, gpu.layout.clone(), SIZE, budget)
     }

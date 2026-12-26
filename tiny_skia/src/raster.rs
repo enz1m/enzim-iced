@@ -51,14 +51,16 @@ impl Pipeline {
         };
 
         // Keep the decoded image warm across the transparent endpoint of a fade.
-        if opacity == 0.0 {
+        if opacity == 0.0 || bounds.width <= 0.0 || bounds.height <= 0.0 {
             return;
         }
 
         let width_scale = bounds.width / image.width() as f32;
         let height_scale = bounds.height / image.height() as f32;
 
-        let transform = transform.pre_scale(width_scale, height_scale);
+        let transform = transform
+            .pre_translate(bounds.x, bounds.y)
+            .pre_scale(width_scale, height_scale);
 
         let quality = match filter_method {
             raster::FilterMethod::Linear => tiny_skia::FilterQuality::Bilinear,
@@ -66,8 +68,8 @@ impl Pipeline {
         };
 
         pixels.draw_pixmap(
-            (bounds.x / width_scale) as i32,
-            (bounds.y / height_scale) as i32,
+            0,
+            0,
             image,
             &tiny_skia::PixmapPaint {
                 quality,

@@ -192,8 +192,8 @@ keywords = ["gui", "ui", "graphics", "interface", "widgets"]
 rust-version = "1.93"
 
 [workspace.dependencies]
-accesskit = { version = "0.25", git = "https://github.com/enz1m/enzim-accesskit.git", rev = "f1147c4e13f0a703429901e4778e71351a699959" }
-accesskit_winit = { git = "https://github.com/enz1m/enzim-accesskit.git", rev = "f1147c4e13f0a703429901e4778e71351a699959", version = "0.34", default-features = false, features = ["accesskit_unix", "tokio", "rwh_06"] }
+accesskit = { version = "0.25", git = "https://github.com/enz1m/enzim-accesskit.git", rev = "de805f5e07c5bc1af633ecd2201958f8c7dc064e" }
+accesskit_winit = { git = "https://github.com/enz1m/enzim-accesskit.git", rev = "de805f5e07c5bc1af633ecd2201958f8c7dc064e", version = "0.34", default-features = false, features = ["accesskit_unix", "tokio", "rwh_06"] }
 iced = { version = "0.15.0-dev", path = "." }
 iced_beacon = { version = "0.15.0-dev", path = "beacon" }
 iced_core = { version = "0.15.0-dev", path = "core" }
@@ -219,8 +219,8 @@ bitflags = "2.0"
 bytemuck = { version = "1.0", features = ["derive"] }
 bytes = "1.6"
 cargo-hot = { version = "0.1", package = "cargo-hot-protocol" }
-cosmic-text = { git = "https://github.com/enz1m/enzim-cosmic-text.git", rev = "bdf3ee737f76f5c2c32782dc2760fdfcb1e251b6", version = "0.19" }
-cryoglyph = { git = "https://github.com/enz1m/enzim-cryoglyph.git", rev = "f4c03685464572b021f348a023aeade3d5ab2876" }
+cosmic-text = { git = "https://github.com/enz1m/enzim-cosmic-text.git", rev = "bf7bea0557b43a380a5bbb565cdcee5913afb850", version = "0.19" }
+cryoglyph = { git = "https://github.com/enz1m/enzim-cryoglyph.git", rev = "713c4d27dd2115ba8a210f5ba07a3fb241cccc61" }
 futures = { version = "0.3", default-features = false, features = ["std", "async-await"] }
 glam = "0.33.2"
 guillotiere = "0.6"
@@ -263,8 +263,8 @@ wasm-bindgen-futures = "0.4"
 wasmtimer = "0.4.2"
 web-sys = "0.3.104"
 web-time = "1.1"
-wgpu = { git = "https://github.com/enz1m/enzim-wgpu.git", rev = "38c09dc3e4d3e6516cd9fadfbb39527fb79c03fc", version = "30", default-features = false, features = ["std", "wgsl"] }
-winit = { git = "https://github.com/enz1m/enzim-winit.git", rev = "405e1caca89357f6da20eafe7ed8abc686567092", default-features = false, features = ["rwh_06"] }
+wgpu = { git = "https://github.com/enz1m/enzim-wgpu.git", rev = "d75a19b3e11b8ef7395c7796700547c7e7c68887", version = "30", default-features = false, features = ["std", "wgsl"] }
+winit = { git = "https://github.com/enz1m/enzim-winit.git", rev = "bebc72558b1dd3318db5d6f8857004ba56a3a1e7", default-features = false, features = ["rwh_06"] }
 
 [workspace.lints.rust]
 rust_2018_idioms = { level = "deny", priority = -1 }
@@ -297,7 +297,7 @@ broken_intra_doc_links = "forbid"
 # The AccessKit adapter and iced must share one winit Window type.
 # Copy these patches to the consumer workspace root when enabling accessibility.
 [patch.crates-io]
-winit = { git = "https://github.com/enz1m/enzim-winit.git", rev = "405e1caca89357f6da20eafe7ed8abc686567092" }
+winit = { git = "https://github.com/enz1m/enzim-winit.git", rev = "bebc72558b1dd3318db5d6f8857004ba56a3a1e7" }
 zbus = { git = "https://github.com/enz1m/enzim-zbus.git", rev = "e182645b56d15e637bb6c8144f99ebfa7f900716" }
 zbus_macros = { git = "https://github.com/enz1m/enzim-zbus.git", rev = "e182645b56d15e637bb6c8144f99ebfa7f900716" }
 zbus_names = { git = "https://github.com/enz1m/enzim-zbus.git", rev = "e182645b56d15e637bb6c8144f99ebfa7f900716" }

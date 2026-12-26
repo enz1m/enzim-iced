@@ -486,6 +486,15 @@ impl editor::Editor for Editor {
         })))
     }
 
+    fn can_undo(&self) -> bool {
+        self.internal().history.current > 0
+    }
+
+    fn can_redo(&self) -> bool {
+        let history = &self.internal().history;
+        history.current < history.changes.len()
+    }
+
     fn is_empty(&self) -> bool {
         let buffer = self.buffer();
 
@@ -876,6 +885,9 @@ impl editor::Editor for Editor {
                             }
                         }
                     }
+
+                    // Changed lines below the cursor need a layout as well.
+                    buffer_mut_from_editor(editor).note_encapsulated_line_mutation();
 
                     let cursor = editor.cursor();
                     let selection_start = editor
@@ -2147,10 +2159,9 @@ impl Weak {
 
 impl PartialEq for Weak {
     fn eq(&self, other: &Self) -> bool {
-        match (self.raw.upgrade(), other.raw.upgrade()) {
-            (Some(p1), Some(p2)) => p1 == p2,
-            _ => false,
-        }
+        // Every edit moves the editor to a new allocation, so the same one
+        // still shows the same text. Another editor may not.
+        self.raw.strong_count() > 0 && self.raw.ptr_eq(&other.raw)
     }
 }
 
@@ -4202,6 +4213,51 @@ mod tests {
             mirror.text, original,
             "the edit before Replace All remains the next undo step"
         );
+    }
+
+    #[test]
+    fn editors_with_other_text_are_not_equal() {
+        let mut one = Editor::with_text("one");
+        let mut two = Editor::with_text("two");
+        layout(&mut one, 300.0);
+        layout(&mut two, 300.0);
+
+        let shown = one.downgrade();
+        assert!(shown == one.downgrade());
+        assert!(shown != two.downgrade());
+
+        let _ = one.perform(Action::Edit(Edit::Insert('!')));
+        assert!(shown != one.downgrade());
+    }
+
+    #[test]
+    fn changed_lines_below_the_cursor_stay_visible() {
+        let mut editor = Editor::with_text("cat one\ntwo\ncat three\nfour");
+        layout(&mut editor, 300.0);
+        let visible = |editor: &Editor| {
+            buffer_from_editor(&editor.internal().editor)
+                .layout_runs()
+                .count()
+        };
+        let replacement = |line| {
+            editor::Replacement::new(
+                Position { line, index: 0 }..Position { line, index: 3 },
+                "dog",
+            )
+        };
+        let batch = ReplaceBatch {
+            replacements: vec![replacement(0), replacement(2)],
+            cursor_after: Cursor {
+                position: Position { line: 0, index: 0 },
+                selection: None,
+            },
+        };
+
+        let _ = editor.perform(Action::Edit(Edit::Replace(Arc::new(batch))));
+        assert_eq!(visible(&editor), 4);
+
+        let _ = editor.perform(Action::Edit(Edit::Undo));
+        assert_eq!(visible(&editor), 4);
     }
 
     /// Validation is all-or-nothing. Sabotage: apply while validating; the

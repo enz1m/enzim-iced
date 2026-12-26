@@ -220,11 +220,27 @@ impl Text {
             } => Rectangle::new(*position, editor.bounds)
                 .intersection(clip_bounds)
                 .map(|bounds| bounds * *transformation),
+            // The position of aligned text is its anchor, not its corner.
             Text::Cached {
                 bounds,
+                align_x,
+                align_y,
                 clip_bounds,
                 ..
-            } => bounds.intersection(clip_bounds),
+            } => Rectangle {
+                x: match align_x {
+                    Alignment::Default | Alignment::Left | Alignment::Justified => bounds.x,
+                    Alignment::Center => bounds.x - bounds.width / 2.0,
+                    Alignment::Right => bounds.x - bounds.width,
+                },
+                y: match align_y {
+                    alignment::Vertical::Top => bounds.y,
+                    alignment::Vertical::Center => bounds.y - bounds.height / 2.0,
+                    alignment::Vertical::Bottom => bounds.y - bounds.height,
+                },
+                ..*bounds
+            }
+            .intersection(clip_bounds),
             Text::Raw { raw, .. } => Some(raw.clip_bounds),
         }
     }
@@ -561,6 +577,16 @@ impl FontSystem {
         self.version = Version(self.version.0 + 1);
     }
 
+    /// Sets the locale used for script fallback and OpenType localization,
+    /// invalidating paragraph shaping if the locale changed.
+    pub fn set_locale(&mut self, locale: &str) {
+        if self.raw.locale() == locale {
+            return;
+        }
+        self.raw.set_locale(locale.to_owned());
+        self.version = Version(self.version.0 + 1);
+    }
+
     /// Returns an iterator over the family names of all font faces
     /// in the font database.
     pub fn families(&self) -> impl Iterator<Item = &str> {
@@ -862,4 +888,42 @@ pub fn hint_factor(_size: Pixels, _scale_factor: Option<f32>) -> Option<f32> {
 pub trait Renderer {
     /// Draws the given [`Raw`] text.
     fn fill_raw(&mut self, raw: Raw);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::Point;
+
+    #[test]
+    fn aligned_text_is_visible_beside_its_anchor() {
+        let text = |align_x, align_y| Text::Cached {
+            content: "12".to_owned(),
+            bounds: Rectangle::new(Point::new(50.0, 40.0), Size::new(20.0, 10.0)),
+            color: Color::WHITE,
+            size: Pixels(10.0),
+            line_height: Pixels(10.0),
+            font: Font::DEFAULT,
+            align_x,
+            align_y,
+            shaping: Shaping::Basic,
+            wrapping: Wrapping::None,
+            ellipsis: Ellipsis::None,
+            clip_bounds: Rectangle::with_size(Size::new(100.0, 100.0)),
+        };
+        let origin = |align_x, align_y| {
+            text(align_x, align_y)
+                .visible_bounds()
+                .map(|bounds| (bounds.x, bounds.y))
+        };
+
+        assert_eq!(
+            origin(Alignment::Right, alignment::Vertical::Bottom),
+            Some((30.0, 30.0))
+        );
+        assert_eq!(
+            origin(Alignment::Center, alignment::Vertical::Center),
+            Some((40.0, 35.0))
+        );
+    }
 }

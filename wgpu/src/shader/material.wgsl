@@ -102,6 +102,8 @@ fn rim_height(inside: f32, rim: f32) -> f32 {
 const SLOPE_STEP: f32 = 2.0;
 const CENTRE_PULL: f32 = 4.0;
 const CHROMA_PER_DISPERSION: f32 = 36.0;
+// Depth, in logical pixels, of the strip that takes several samples.
+const RIM_SAMPLED: f32 = 6.0;
 
 // sRGB transfer regardless of the target's encoding, for light that must add
 // in perceptual rather than linear terms.
@@ -113,6 +115,17 @@ fn srgb_encode(c: vec3<f32>) -> vec3<f32> {
 fn srgb_decode(c: vec3<f32>) -> vec3<f32> {
     let v = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
     return select(pow((v + 0.055) / 1.055, vec3<f32>(2.4)), v / 12.92, v <= vec3<f32>(0.04045));
+}
+
+// `texel` kept within the region. Along the rim of a thin control the bend is
+// longer than the control is deep, and colours from beyond its far side would
+// show as a stray line along the near one.
+fn within_region(texel: vec2<f32>) -> vec2<f32> {
+    // Liquid glass draws in what lies around it.
+    if is_liquid() {
+        return clamp(texel, vec2<f32>(0.5), max(u.surface.xy - 0.5, vec2<f32>(0.5)));
+    }
+    return clamp(texel, u.region.xy - u.region.zw, u.region.xy + u.region.zw);
 }
 
 fn source_uv(texel: vec2<f32>) -> vec2<f32> {
@@ -164,45 +177,85 @@ fn encode(c: vec3<f32>) -> vec3<f32> {
     return select(1.055 * pow(v, vec3<f32>(1.0 / 2.4)) - 0.055, v * 12.92, v <= vec3<f32>(0.0031308));
 }
 
-// The region's own rectangle, one pixel proud for the antialiased silhouette.
-@vertex
-fn vs_region(@builtin(vertex_index) index: u32) -> Varying {
-    var corners = array<vec2<f32>, 6>(
-        vec2<f32>(-1.0, -1.0),
-        vec2<f32>(1.0, -1.0),
-        vec2<f32>(-1.0, 1.0),
-        vec2<f32>(-1.0, 1.0),
-        vec2<f32>(1.0, -1.0),
-        vec2<f32>(1.0, 1.0),
-    );
-
-    let half_size = u.region.zw + vec2<f32>(1.0, 1.0);
-    let texel = u.region.xy + corners[index] * half_size;
-    let ndc = vec2<f32>(
-        texel.x / max(u.surface.x, 1.0) * 2.0 - 1.0,
-        1.0 - texel.y / max(u.surface.y, 1.0) * 2.0,
-    );
-
-    return Varying(vec4<f32>(ndc, 0.0, 1.0));
+// Liquid glass: a flat face over a slab folded unevenly, so what lies behind it
+// bends everywhere, also in the middle. A material that refracts without a
+// bevel is liquid; `refraction * optical_depth` is its longest bend. The folds
+// belong to the surface: they are a smooth function of the place in the region
+// and stand still while the backdrop moves.
+fn is_liquid() -> bool {
+    return u.shape.y <= 0.0 && u.optics.x > 0.0 && u.shape.z > 0.0;
 }
 
-@fragment
-fn fs_material(input: Varying) -> @location(0) vec4<f32> {
-    let texel = input.position.xy;
-    let signed = sdf(texel);
-    let mask = 1.0 - smoothstep(-0.75, 0.75, signed);
+// Distance between two folds and the short half from which a surface shows
+// them at full size, in logical pixels.
+const FOLD_LENGTH: f32 = 180.0;
+const FOLD_SHORT_HALF: f32 = 110.0;
 
-    if mask <= 0.0 {
-        return vec4<f32>(0.0, 0.0, 0.0, 0.0);
+// A thin surface has finer and lower folds, or it would only shift its
+// backdrop. The Rust twin is `iced_core::Material::max_displacement`.
+fn fold_scale() -> f32 {
+    let short_half = min(u.region.z, u.region.w);
+    return clamp(short_half / (FOLD_SHORT_HALF * max(u.surface.z, 0.0001)), 0.3, 1.0);
+}
+
+// One fold's slope at `p`, along `along`.
+fn fold(p: vec2<f32>, along: vec2<f32>, phase: f32) -> vec2<f32> {
+    return normalize(along) * cos(dot(p, along) + phase);
+}
+
+// The slope of the slab at `texel`, at most about one long.
+fn folds(texel: vec2<f32>) -> vec2<f32> {
+    let p = (texel - u.region.xy) * 6.2831853
+        / max(FOLD_LENGTH * u.surface.z * fold_scale(), 1.0);
+    // Slow swells push the folds around, so they never line up in a pattern.
+    let q = p + 0.9 * vec2<f32>(
+        sin(0.61 * p.y + 1.3) + 0.6 * sin(1.07 * p.x - 0.43 * p.y + 4.1),
+        sin(0.53 * p.x + 2.7) + 0.6 * sin(0.89 * p.y + 0.37 * p.x + 0.4),
+    );
+    return 0.45 * fold(q, vec2<f32>(0.71, 0.70), 1.1)
+        + 0.35 * fold(q, vec2<f32>(-0.93, 0.52), 0.3)
+        + 0.20 * fold(q, vec2<f32>(0.33, 1.63), 4.4);
+}
+
+// `moved`, eased off where it would leave the surface: there is nothing to
+// draw in from there, and cut short it would smear.
+fn on_surface(texel: vec2<f32>, moved: vec2<f32>) -> vec2<f32> {
+    let room = max(select(texel, u.surface.xy - texel, moved > vec2<f32>(0.0)), vec2<f32>(1.0));
+    let part = moved / room;
+    return moved / sqrt(1.0 + part * part);
+}
+
+// How crowded the backdrop is at a fragment whose sample moves by `across` and
+// `down` from one pixel to the next. Where the liquid draws it together both
+// ways, it would show a small sharp copy with readable text; stretched one way
+// it is unreadable already. This is the smaller singular value of the two.
+fn crowding(across: vec2<f32>, down: vec2<f32>) -> f32 {
+    let sum = dot(across, across) + dot(down, down);
+    let area = across.x * down.y - across.y * down.x;
+    let least = sqrt(max(0.5 * (sum - sqrt(max(sum * sum - 4.0 * area * area, 0.0))), 0.0));
+    return smoothstep(0.2, 0.7, least);
+}
+
+// How the slab bends the light at one point.
+struct Bend {
+    // Where the green channel samples, and how far red and blue sit from it.
+    base: vec2<f32>,
+    fringe: vec2<f32>,
+    // The way in from the nearest edge; the slope of the folds on liquid glass.
+    inward: vec2<f32>,
+    surface: vec3<f32>,
+    rim: f32,
+    depth_in: f32,
+    edge: f32,
+};
+
+fn bend_at(texel: vec2<f32>) -> Bend {
+    if is_liquid() {
+        let reach = u.optics.x * u.shape.z;
+        let moved = on_surface(texel, folds(texel) * reach * fold_scale());
+        return Bend(texel + moved, moved * u.optics.z, moved / reach, vec3<f32>(0.0, 0.0, 1.0), 0.0, 0.0, 0.0);
     }
 
-    // An explicit opaque fallback: with no source resolved, the region paints
-    // its own colour over the whole silhouette, whatever alpha the tint carries.
-    if u.policy.w > 0.5 {
-        return vec4<f32>(u.tint.rgb * mask, mask);
-    }
-
-    let inside = max(-signed, 0.0);
     let scale = max(u.surface.z, 0.0001);
     let short_half = min(u.region.z, u.region.w);
     // Shoutout to github.com/ybouane/liquidglass (MIT): this follows its
@@ -219,7 +272,7 @@ fn fs_material(input: Varying) -> @location(0) vec4<f32> {
     let rim = select(max(min(u.shape.y, short_half), scale), 0.0, flat);
     // Distance from the true silhouette; direction from a field rounded at
     // least as much as the rim, so the edge does not crease at the corners.
-    let d = inside;
+    let d = max(-sdf(texel), 0.0);
     let lens_radius = min(max(u.shape.x, rim), short_half);
     let step = SLOPE_STEP * scale;
     let field = vec2<f32>(
@@ -248,29 +301,134 @@ fn fs_material(input: Varying) -> @location(0) vec4<f32> {
     let edge = smoothstep(short_half * 0.35, 0.0, d);
     let fringe = surface.xy * (u.optics.z * CHROMA_PER_DISPERSION * (edge * 0.7 + 0.3)) * scale;
 
-    // The green channel's sample is the one whose coverage describes this
-    // fragment's backdrop; red and blue sit either side of it.
-    let center_sample = filtered(base);
-    let backdrop_alpha = clamp(center_sample.a, 0.0, 1.0);
-    var color = vec3<f32>(
-        straight(filtered(base + fringe)).r,
+    return Bend(base, fringe, inward, surface, rim, depth_in, edge);
+}
+
+// The bent backdrop: straight colour, and the coverage of the green channel's
+// sample, which describes this fragment's backdrop.
+fn bent(at: Bend) -> vec4<f32> {
+    let center_sample = filtered(within_region(at.base));
+    if at.fringe.x == 0.0 && at.fringe.y == 0.0 {
+        return vec4<f32>(straight(center_sample), clamp(center_sample.a, 0.0, 1.0));
+    }
+    return vec4<f32>(
+        straight(filtered(within_region(at.base + at.fringe))).r,
         straight(center_sample).g,
-        straight(filtered(base - fringe)).b,
+        straight(filtered(within_region(at.base - at.fringe))).b,
+        clamp(center_sample.a, 0.0, 1.0),
     );
+}
+
+// The bent backdrop at `texel`, its colour multiplied by its coverage.
+fn weighed(texel: vec2<f32>) -> vec4<f32> {
+    let sample = bent(bend_at(texel));
+    return vec4<f32>(sample.rgb * sample.a, sample.a);
+}
+
+// The bent backdrop averaged over what one pixel spans of it, whose sides are
+// `across` and `down`. Single samples would flicker where it is drawn together.
+fn gathered(at: Bend, across: vec2<f32>, down: vec2<f32>) -> vec4<f32> {
+    var corners = array<vec2<f32>, 4>(
+        vec2<f32>(-0.6, -0.2),
+        vec2<f32>(0.2, -0.6),
+        vec2<f32>(0.6, 0.2),
+        vec2<f32>(-0.2, 0.6),
+    );
+    var sum = vec4<f32>(0.0);
+    for (var i = 0; i < 4; i++) {
+        var part = at;
+        part.base = at.base + across * corners[i].x + down * corners[i].y;
+        let sample = bent(part);
+        sum += vec4<f32>(sample.rgb * sample.a, sample.a);
+    }
+    return vec4<f32>(sum.rgb / max(sum.a, 0.0001), 0.25 * sum.a);
+}
+
+// The region's own rectangle, one pixel proud for the antialiased silhouette.
+@vertex
+fn vs_region(@builtin(vertex_index) index: u32) -> Varying {
+    var corners = array<vec2<f32>, 6>(
+        vec2<f32>(-1.0, -1.0),
+        vec2<f32>(1.0, -1.0),
+        vec2<f32>(-1.0, 1.0),
+        vec2<f32>(-1.0, 1.0),
+        vec2<f32>(1.0, -1.0),
+        vec2<f32>(1.0, 1.0),
+    );
+
+    let half_size = u.region.zw + vec2<f32>(1.0, 1.0);
+    let texel = u.region.xy + corners[index] * half_size;
+    let ndc = vec2<f32>(
+        texel.x / max(u.surface.x, 1.0) * 2.0 - 1.0,
+        1.0 - texel.y / max(u.surface.y, 1.0) * 2.0,
+    );
+
+    return Varying(vec4<f32>(ndc, 0.0, 1.0));
+}
+
+@fragment
+fn fs_material(input: Varying) -> @location(0) vec4<f32> {
+    let texel = input.position.xy;
+    let signed = sdf(texel);
+    let mask = 1.0 - smoothstep(-0.75, 0.75, signed);
+    let at = bend_at(texel);
+    let across = dpdx(at.base);
+    let down = dpdy(at.base);
+    let liquid = is_liquid();
+
+    if mask <= 0.0 {
+        return vec4<f32>(0.0, 0.0, 0.0, 0.0);
+    }
+
+    // An explicit opaque fallback: with no source resolved, the region paints
+    // its own colour over the whole silhouette, whatever alpha the tint carries.
+    if u.policy.w > 0.5 {
+        return vec4<f32>(u.tint.rgb * mask, mask);
+    }
+
+    let inside = max(-signed, 0.0);
+    let scale = max(u.surface.z, 0.0001);
+    let flat = u.shape.y <= 0.0;
+    let rim = at.rim;
+    let depth_in = at.depth_in;
+    let edge = at.edge;
+    let surface = at.surface;
+    let inward = at.inward;
+    let d = inside;
+
+    // Along the silhouette one pixel spans many of the backdrop's. Unblurred,
+    // a single sample there draws broken lines, so four are averaged, each
+    // weighed by its coverage.
+    var backdrop: vec4<f32>;
+    if liquid {
+        backdrop = gathered(at, across, down);
+    } else if !flat && u.optics.w < 0.001 && d < RIM_SAMPLED * scale {
+        let sum = weighed(texel + vec2<f32>(-0.375, -0.125))
+            + weighed(texel + vec2<f32>(0.125, -0.375))
+            + weighed(texel + vec2<f32>(0.375, 0.125))
+            + weighed(texel + vec2<f32>(-0.125, 0.375));
+        backdrop = vec4<f32>(sum.rgb / max(sum.a, 0.0001), 0.25 * sum.a);
+    } else {
+        backdrop = bent(at);
+    }
+    let backdrop_alpha = backdrop.a;
+    var color = backdrop.rgb;
     // The library keeps up to 15% of the unfiltered image at the rim; here
     // the frost stays even from rim to face, which reads better on wide,
     // square-ended surfaces.
 
-    // Local colour diffusion, off in the stock styles.
+    // Local colour diffusion, off in the stock styles. Liquid glass takes it
+    // where its folds crowd the backdrop.
     if u.color.z > 0.0 {
         let spill = straight(textureSampleLevel(
             diffused_texture,
             linear_sampler,
-            source_uv(base),
+            source_uv(within_region(at.base)),
             0.0,
         ));
         let reach = max(rim, 2.0 * u.color.w);
-        color = mix(color, spill, u.color.z * (1.0 - smoothstep(0.0, reach, inside)));
+        let share = select(1.0 - smoothstep(0.0, reach, inside), crowding(across, down), liquid);
+        color = mix(color, spill, u.color.z * share);
     }
 
     let tint = decode(u.tint.rgb);
@@ -314,6 +472,11 @@ fn fs_material(input: Varying) -> @location(0) vec4<f32> {
     lit = mix(lit * (1.0 + u.finish.y), lit, vec3<f32>(light_glass));
     let lum = dot(lit, vec3<f32>(0.299, 0.587, 0.114));
     lit = max(mix(vec3<f32>(lum), lit, u.color.y), vec3<f32>(0.0));
+    if liquid {
+        // The folds catch a little light, so the glass is alive over a plain backdrop too.
+        let light = vec2<f32>(cos(u.finish.z), sin(u.finish.z));
+        lit = lit * (1.0 + u.finish.x * dot(at.inward, light));
+    }
     if !flat {
         lit = lit * (1.0 + 0.06 * depth_in);
 

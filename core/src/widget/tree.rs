@@ -267,18 +267,60 @@ impl Tree {
 }
 
 /// Reconciles the children of the tree with the provided list of widgets.
+///
+/// When children appeared or disappeared, the ones after them keep their state.
 pub fn diff_children<'a, Message, Theme, Renderer>(
     old_children: &mut Vec<Tree>,
     new_children: &mut [impl BorrowMut<dyn Widget<Message, Theme, Renderer> + 'a>],
 ) where
     Renderer: crate::Renderer,
 {
+    align_children(old_children, new_children);
     diff_children_custom(
         old_children,
         new_children,
         |tree, widget| tree.diff(widget.borrow_mut()),
         |widget| Tree::new(widget.borrow()),
     );
+}
+
+/// Adds or removes trees where the tags of the children first differ, if more of the
+/// widgets then find a tree of their own kind than when the end of the list changes.
+fn align_children<'a, Message, Theme, Renderer>(
+    old: &mut Vec<Tree>,
+    new: &[impl BorrowMut<dyn Widget<Message, Theme, Renderer> + 'a>],
+) where
+    Renderer: crate::Renderer,
+{
+    if old.len() == new.len() || old.is_empty() || new.is_empty() {
+        return;
+    }
+    let tags: Vec<_> = new.iter().map(|widget| widget.borrow().tag()).collect();
+    let start = old
+        .iter()
+        .zip(&tags)
+        .take_while(|(tree, tag)| tree.tag == **tag)
+        .count();
+    let matches = |old: &[Tree], tags: &[Tag]| {
+        old.iter()
+            .zip(tags)
+            .filter(|(tree, tag)| tree.tag == **tag)
+            .count()
+    };
+    let unmoved = matches(&old[start..], &tags[start..]);
+    if let Some(gone) = old.len().checked_sub(new.len()) {
+        if matches(&old[start + gone..], &tags[start..]) > unmoved {
+            drop(old.drain(start..start + gone));
+        }
+    } else {
+        let end = start + new.len() - old.len();
+        if matches(&old[start..], &tags[end..]) > unmoved {
+            let added = new[start..end]
+                .iter()
+                .map(|widget| Tree::new(widget.borrow()));
+            drop(old.splice(start..start, added));
+        }
+    }
 }
 
 /// Reconciles the children of the tree with the provided list of widgets using custom

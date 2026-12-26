@@ -13,6 +13,7 @@ pub struct Cache {
     aliases: FxHashMap<KeyHash, KeyHash>,
     layouts: FxHashMap<KeyHash, KeyHash>,
     recently_used: FxHashSet<KeyHash>,
+    locale: String,
 }
 
 impl Cache {
@@ -35,6 +36,15 @@ impl Cache {
         font_system: &mut cosmic_text::FontSystem,
         key: Key<'_>,
     ) -> (KeyHash, &mut Entry) {
+        if self.locale != font_system.locale() {
+            self.entries.clear();
+            self.aliases.clear();
+            self.layouts.clear();
+            self.recently_used.clear();
+            self.locale.clear();
+            self.locale.push_str(font_system.locale());
+        }
+
         let hash = key.hash(FxHasher::default());
 
         if let Some(&alias) = self.aliases.get(&hash)
@@ -192,4 +202,102 @@ pub struct Entry {
     pub buffer: cosmic_text::Buffer,
     /// The minimum bounds of the text.
     pub min_bounds: Size,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Cache, Key};
+    use crate::core::text::{Alignment, Ellipsis, Shaping, Wrapping};
+    use crate::core::{Font, Size};
+
+    #[test]
+    fn allocate_invalidates_entries_aliases_and_layouts_on_locale_change() {
+        let mut db = cosmic_text::fontdb::Database::new();
+        db.load_font_data(include_bytes!("../../fonts/FiraSans-Regular.ttf").to_vec());
+        db.set_sans_serif_family("Fira Sans");
+        let mut fonts = cosmic_text::FontSystem::new_with_locale_and_db("zh-Hans".into(), db);
+
+        let mut cache = Cache::new();
+        let key = Key {
+            content: "Settings",
+            size: 16.0,
+            line_height: 20.0,
+            font: Font::DEFAULT,
+            bounds: Size::new(200.0, 40.0),
+            shaping: Shaping::Advanced,
+            align_x: Alignment::Left,
+            wrapping: Wrapping::Word,
+            ellipsis: Ellipsis::None,
+        };
+
+        let _ = cache.allocate(&mut fonts, key);
+        assert_eq!(cache.entries.len(), 1);
+        assert_eq!(cache.layouts.len(), 1);
+        assert!(!cache.aliases.is_empty());
+
+        fonts.set_locale("ja".into());
+        let _ = cache.allocate(&mut fonts, Key { bounds: Size::new(150.0, 40.0), ..key });
+        assert_eq!(cache.locale, "ja");
+        assert_eq!(cache.entries.len(), 1);
+        assert_eq!(cache.layouts.len(), 1);
+    }
+
+    #[test]
+    fn reused_cache_reshapes_han_text_when_locale_changes() {
+        let mut fonts = cosmic_text::FontSystem::new();
+        let has_cjk = ["Noto Sans CJK SC", "Noto Sans CJK JP"].iter().all(|fam| {
+            fonts
+                .db()
+                .faces()
+                .any(|face| face.families.iter().any(|(name, _)| name == fam))
+        });
+        if !has_cjk {
+            return;
+        }
+
+        let mut cache = Cache::new();
+        let key = Key {
+            content: "骨直海門語",
+            size: 20.0,
+            line_height: 26.0,
+            font: Font::DEFAULT,
+            bounds: Size::new(300.0, 40.0),
+            shaping: Shaping::Advanced,
+            align_x: Alignment::Left,
+            wrapping: Wrapping::Word,
+            ellipsis: Ellipsis::None,
+        };
+
+        fonts.set_locale("zh-Hans".into());
+        let (_, entry_sc) = cache.allocate(&mut fonts, key);
+        let sc_families: Vec<String> = entry_sc
+            .buffer
+            .layout_runs()
+            .flat_map(|run| run.glyphs.iter())
+            .filter_map(|g| {
+                fonts
+                    .db()
+                    .face(g.font_id)
+                    .and_then(|f| f.families.first().map(|(n, _)| n.clone()))
+            })
+            .collect();
+        assert!(!sc_families.is_empty());
+        assert!(sc_families.iter().all(|f| f == "Noto Sans CJK SC"));
+
+        fonts.set_locale("ja".into());
+        let (_, entry_jp) = cache.allocate(&mut fonts, key);
+        let jp_families: Vec<String> = entry_jp
+            .buffer
+            .layout_runs()
+            .flat_map(|run| run.glyphs.iter())
+            .filter_map(|g| {
+                fonts
+                    .db()
+                    .face(g.font_id)
+                    .and_then(|f| f.families.first().map(|(n, _)| n.clone()))
+            })
+            .collect();
+        assert!(!jp_families.is_empty());
+        assert!(jp_families.iter().all(|f| f == "Noto Sans CJK JP"));
+    }
 }

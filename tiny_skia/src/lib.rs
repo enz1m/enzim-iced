@@ -50,6 +50,20 @@ pub struct Renderer {
     next_alpha_group: usize,
 }
 
+/// Grows `bounds` to every pixel it touches. Antialiased edges paint those
+/// pixels, while a hard fill leaves out the ones it covers by less than half.
+fn whole_pixels(bounds: Rectangle) -> Rectangle {
+    let x = bounds.x.floor();
+    let y = bounds.y.floor();
+
+    Rectangle {
+        x,
+        y,
+        width: (bounds.x + bounds.width).ceil() - x,
+        height: (bounds.y + bounds.height).ceil() - y,
+    }
+}
+
 struct AlphaSurface {
     group: AlphaGroup,
     pixmap: tiny_skia::Pixmap,
@@ -126,7 +140,7 @@ impl Renderer {
 
         let mut clip_mask = engine::ClipMask::new(clip_mask);
         for &damage_bounds in damage {
-            let damage_bounds = damage_bounds * scale_factor;
+            let damage_bounds = whole_pixels(damage_bounds * scale_factor);
 
             let path = tiny_skia::PathBuilder::from_rect(
                 tiny_skia::Rect::from_xywh(
@@ -160,7 +174,7 @@ impl Renderer {
             for layer in self.layers.iter() {
                 // Invisible subtrees and layers outside the repaint need no
                 // intermediate framebuffer. Group IDs are unique per push.
-                let scaled_layer_bounds = layer.bounds * scale_factor;
+                let scaled_layer_bounds = engine::whole_edges(layer.bounds * scale_factor);
                 let Some(layer_bounds) = damage_bounds.intersection(&scaled_layer_bounds) else {
                     continue;
                 };
@@ -615,5 +629,103 @@ impl renderer::Headless for Renderer {
         );
 
         window::compositor::screenshot(self, &viewport, background_color)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::Renderer as _;
+    use crate::core::border;
+    use crate::graphics::damage;
+
+    #[test]
+    fn a_moved_layer_leaves_no_edge_behind() {
+        let size = Size::new(48, 24);
+        let viewport = Viewport::with_physical_size(size, renderer::Scale::default());
+        let screen = Rectangle::with_size(viewport.logical_size());
+        let mut renderer = Renderer::new(renderer::Settings::default());
+        let mut pixels = tiny_skia::Pixmap::new(size.width, size.height).expect("Create pixmap");
+        let mut mask = tiny_skia::Mask::new(size.width, size.height).expect("Create mask");
+
+        let mut frame = |x, previous: Option<&[Layer]>| {
+            let bounds = Rectangle::new(Point::new(x, 4.625), Size::new(10.75, 10.75));
+            renderer.reset(screen);
+            renderer.with_layer(bounds, |renderer| {
+                renderer.fill_quad(
+                    renderer::Quad {
+                        bounds,
+                        border: border::rounded(4).width(2).color(Color::WHITE),
+                        ..renderer::Quad::default()
+                    },
+                    Color::TRANSPARENT,
+                );
+            });
+            let damage = previous.map_or_else(
+                || vec![screen],
+                |previous| {
+                    let full = |layer: &Layer| vec![layer.bounds];
+                    damage::diff(previous, renderer.layers(), full, Layer::damage)
+                },
+            );
+            renderer.draw(
+                &mut pixels.as_mut(),
+                &mut mask,
+                &viewport,
+                &damage,
+                Color::BLACK,
+            );
+            renderer.layers().to_vec()
+        };
+
+        let first = frame(4.625, None);
+        let _ = frame(28.625, Some(&first));
+
+        let left = pixels.pixels().chunks(48).flat_map(|row| &row[..24]);
+        assert!(left.into_iter().all(|pixel| pixel.red() == 0));
+    }
+
+    #[cfg(feature = "image")]
+    #[test]
+    fn touching_shapes_leave_no_gap() {
+        use crate::core::image::{Handle, Renderer as _};
+
+        let size = Size::new(24, 24);
+        let scale = renderer::Scale {
+            window: 1.5,
+            application: 1.0,
+        };
+        let viewport = Viewport::with_physical_size(size, scale);
+        let screen = Rectangle::with_size(viewport.logical_size());
+        let mut renderer = Renderer::new(renderer::Settings::default());
+        let mut pixels = tiny_skia::Pixmap::new(size.width, size.height).expect("Create pixmap");
+        let mut mask = tiny_skia::Mask::new(size.width, size.height).expect("Create mask");
+        let tile = Handle::from_rgba(2, 2, vec![255; 16]);
+
+        renderer.reset(screen);
+        for (x, width) in [(0.0, 5.5), (5.5, 10.5)] {
+            let bounds = Rectangle::new(Point::new(x, 0.0), Size::new(width, 8.0));
+            renderer.fill_quad(
+                renderer::Quad {
+                    bounds,
+                    snap: true,
+                    ..renderer::Quad::default()
+                },
+                Color::WHITE,
+            );
+        }
+        for (x, width) in [(0.0, 8.0), (7.999_999_5, 8.0)] {
+            let bounds = Rectangle::new(Point::new(x, 8.0), Size::new(width, 8.0));
+            renderer.draw_image((&tile).into(), bounds, screen);
+        }
+        renderer.draw(
+            &mut pixels.as_mut(),
+            &mut mask,
+            &viewport,
+            &[screen],
+            Color::BLACK,
+        );
+
+        assert!(pixels.pixels().iter().all(|pixel| pixel.red() == 255));
     }
 }
