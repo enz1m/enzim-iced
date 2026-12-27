@@ -1036,7 +1036,8 @@ where
             && visible.contains(*position)
         {
             state.touch_scroll_travel = 0.0;
-            state.touch_cancelled = false;
+            // A finger catching moving content can pan, but cannot activate a row.
+            state.touch_cancelled = state.flinging() || state.bounce.is_some();
             state.touch_origin = Some((*id, *position));
             state.touch_past_slop = false;
             state.touch_content_owns = false;
@@ -1139,9 +1140,7 @@ where
 
                 let scrolling = tracked_touch
                     && (state.touch_scroll_travel > TOUCH_TAP_SLOP || state.touch_past_slop);
-                let swallow = scrolling
-                    && state.touch_cancelled
-                    && !matches!(event, Event::Touch(touch::Event::FingerPressed { .. }));
+                let swallow = tracked_touch && state.touch_cancelled;
                 let touch_position = match event {
                     Event::Touch(touch::Event::FingerMoved { position, .. }) => Some(*position),
                     _ => None,
@@ -1932,7 +1931,7 @@ struct State {
     touch: Option<TouchTracker>,
     /// Distance the current touch gesture scrolled the content.
     touch_scroll_travel: f32,
-    /// The content received FingerLost for the current touch.
+    /// The current touch caught a fling or the content received FingerLost.
     touch_cancelled: bool,
     /// Where the current touch landed, and whether it has since travelled past
     /// the tap slop along the scroll axis.
@@ -5161,6 +5160,59 @@ pub fn default(theme: &Theme, status: Status) -> Style {
 #[cfg(test)]
 mod scroll_timing_tests {
     use super::*;
+
+    #[test]
+    fn a_fling_catch_does_not_press_the_button_in_the_list() {
+        let button = crate::button(crate::space())
+            .on_press(42)
+            .width(300)
+            .height(3000);
+        let mut list: Scrollable<'_, _, Theme, ()> =
+            Scrollable::new(button).width(300).height(200);
+        let mut tree = Tree::new(&list as &dyn Widget<_, _, _>);
+        list.diff(&mut tree);
+        let bounds = Rectangle::with_size(Size::new(300.0, 200.0));
+        list.layout(
+            &mut tree,
+            &(),
+            &layout::Limits::new(Size::ZERO, bounds.size()),
+        );
+
+        let now = Instant::now();
+        let mut tracker = TouchTracker::new(now);
+        tracker.record(Vector::new(0.0, 30.0), now + Duration::from_millis(16));
+        assert!(tree.state.downcast_mut::<State>().fling(
+            tracker,
+            bounds,
+            Size::new(300.0, 3000.0),
+            now + Duration::from_millis(18),
+        ));
+
+        let mut bus = core::shell::Bus::new();
+        let id = touch::Finger(0);
+        let position = Point::new(50.0, 50.0);
+        for expected in [None, Some(42)] {
+            for event in [
+                touch::Event::FingerPressed { id, position },
+                touch::Event::FingerLifted { id, position },
+            ] {
+                let mut shell = Shell::new(&window::Headless, core::shell::Waker::noop(), &mut bus);
+                list.update(
+                    &mut tree,
+                    &Event::Touch(event),
+                    Layout::new(bounds.size()),
+                    mouse::Cursor::Available(position),
+                    &(),
+                    &mut shell,
+                    &bounds,
+                );
+            }
+            assert!(!tree.state.downcast_ref::<State>().flinging());
+            let mut messages = bus.drain_messages();
+            assert_eq!(messages.next(), expected);
+            assert_eq!(messages.next(), None);
+        }
+    }
 
     #[test]
     fn fling_distance_and_duration_match_android() {

@@ -63,6 +63,7 @@ pub enum Step {
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Phase {
     Pending,
+    Braking,
     Panning,
     Holding,
     Declined,
@@ -125,13 +126,17 @@ impl Gesture {
             return Step::None;
         }
         // A touch catches a running fling where it is.
-        self.fling = None;
+        let caught_fling = self.fling.take().is_some();
         self.touch = Some(Touch {
             finger: id,
             origin: position,
             last: position,
             pressed: now,
-            phase: Phase::Pending,
+            phase: if caught_fling {
+                Phase::Braking
+            } else {
+                Phase::Pending
+            },
             sampled: now,
             pending: Vector::ZERO,
             velocity: Vector::ZERO,
@@ -150,7 +155,7 @@ impl Gesture {
             return Step::None;
         };
         match touch.phase {
-            Phase::Pending => {
+            Phase::Pending | Phase::Braking => {
                 let travel = position - touch.origin;
                 if travel.x.abs().max(travel.y.abs()) <= SLOP {
                     return Step::None;
@@ -202,6 +207,7 @@ impl Gesture {
         self.touch = None;
         match touch.phase {
             Phase::Pending => Step::Tap(touch.origin),
+            Phase::Braking => Step::PanEnded,
             Phase::Holding => Step::HoldEnded(position),
             Phase::Declined => Step::None,
             Phase::Panning => {
@@ -229,7 +235,7 @@ impl Gesture {
         self.touch = None;
         match touch.phase {
             Phase::Pending | Phase::Declined => Step::Cancelled,
-            Phase::Panning => Step::PanEnded,
+            Phase::Braking | Phase::Panning => Step::PanEnded,
             Phase::Holding => Step::HoldEnded(touch.last),
         }
     }
@@ -304,5 +310,58 @@ impl Gesture {
     /// Forgets the finger and any fling.
     pub fn reset(&mut self) {
         *self = Self::default();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn touching_a_fling_only_brakes_until_the_finger_drags() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let id = Finger(0);
+        let origin = Point::ORIGIN;
+        let press = Event::FingerPressed {
+            id,
+            position: origin,
+        };
+        let lift = Event::FingerLifted {
+            id,
+            position: origin,
+        };
+        let moved = |y| Event::FingerMoved {
+            id,
+            position: Point::new(0.0, y),
+        };
+        let feed =
+            |gesture: &mut Gesture, event, ms| gesture.update(&event, at(ms), |_| true, |_| true);
+
+        for drag_again in [false, true] {
+            let mut gesture = Gesture::default();
+            let _ = feed(&mut gesture, press, 0);
+            let _ = feed(&mut gesture, moved(12.0), 10);
+            let _ = feed(&mut gesture, moved(42.0), 20);
+            let _ = feed(&mut gesture, lift, 22);
+            assert!(gesture.is_flinging());
+
+            assert_eq!(feed(&mut gesture, press, 30), Step::Pressed(origin));
+            assert!(!gesture.is_flinging());
+            assert_eq!(gesture.frame(at(500)), Step::None);
+            if drag_again {
+                assert_eq!(feed(&mut gesture, moved(12.0), 510), Step::PanStarted);
+                assert_eq!(
+                    feed(&mut gesture, moved(32.0), 520),
+                    Step::Pan(Vector::new(0.0, 20.0))
+                );
+            }
+            assert_eq!(feed(&mut gesture, lift, 600), Step::PanEnded);
+
+            let _ = feed(&mut gesture, press, 610);
+            assert_eq!(feed(&mut gesture, lift, 650), Step::Tap(origin));
+            let _ = feed(&mut gesture, press, 660);
+            assert_eq!(gesture.frame(at(1060)), Step::Held(origin));
+        }
     }
 }
