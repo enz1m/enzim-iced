@@ -190,7 +190,10 @@ pub fn present(
             layers: renderer.layers().to_vec(),
         });
 
-        let damage = damage::group(damage, Rectangle::with_size(viewport.logical_size()));
+        let damage = bounded(damage::group(
+            damage,
+            Rectangle::with_size(viewport.logical_size()),
+        ));
 
         let mut pixels = tiny_skia::PixmapMut::from_bytes(
             bytemuck::cast_slice_mut(&mut buffer),
@@ -212,6 +215,21 @@ pub fn present(
     buffer
         .present_with_damage(&presented_damage)
         .map_err(|_| compositor::SurfaceError::Lost)
+}
+
+/// Each region repaints every window-sized quad beneath it, so many small
+/// regions cost more than one large region.
+const MAX_DRAW_REGIONS: usize = 16;
+
+fn bounded(damage: Vec<Rectangle>) -> Vec<Rectangle> {
+    if damage.len() <= MAX_DRAW_REGIONS {
+        return damage;
+    }
+    damage
+        .into_iter()
+        .reduce(|all, region| all.union(&region))
+        .into_iter()
+        .collect()
 }
 
 fn presentation_damage(
@@ -304,4 +322,25 @@ pub fn screenshot(
             acc
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::Point;
+
+    #[test]
+    fn crowded_damage_becomes_one_covering_region() {
+        let regions = |count: usize| -> Vec<Rectangle> {
+            (0..count)
+                .map(|i| Rectangle::new(Point::new(i as f32 * 10.0, 5.0), Size::new(4.0, 4.0)))
+                .collect()
+        };
+        let few = regions(MAX_DRAW_REGIONS);
+        assert_eq!(bounded(few.clone()), few);
+        assert_eq!(
+            bounded(regions(MAX_DRAW_REGIONS + 1)),
+            [Rectangle::new(Point::new(0.0, 5.0), Size::new(164.0, 4.0))]
+        );
+    }
 }
