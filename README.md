@@ -37,6 +37,10 @@ software-rendering alpha fix is bundled under `vendor/softbuffer` with its licen
 
 The source fork is published at [enz1m/enzim-iced](https://github.com/enz1m/enzim-iced).
 
+## Community
+
+Questions, ideas or something to show? Join the [enzimOS forum](https://forum.enzim.dev).
+
 ## License
 
 The iced code is MIT licensed; see [LICENSE](LICENSE). Font license notices
