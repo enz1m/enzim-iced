@@ -52,6 +52,10 @@ pub struct Settings {
     /// By default, it is [`backend::PowerPreference::None`].
     pub power_preference: backend::PowerPreference,
 
+    /// Prepare the gradient pipeline after the first frame on Linux Vulkan.
+    /// Disabled by default.
+    pub warm_gradient: bool,
+
     /// If set to true, the renderer will try to perform antialiasing for some
     /// primitives.
     ///
@@ -82,6 +86,7 @@ impl Default for Settings {
             metrics_hinting: true,
             backend: Backend::default(),
             power_preference: backend::PowerPreference::None,
+            warm_gradient: false,
             antialiasing: true,
             vsync: true,
         }

@@ -1,3 +1,4 @@
+// Modified by enzUI contributors. See FORK.md.
 //! Graphical backends are designed to aid in rendering computer graphics to a monitor.
 use std::env;
 use std::fmt;
@@ -149,6 +150,10 @@ pub struct Settings {
     /// By default, it is [`PowerPreference::None`].
     pub power_preference: PowerPreference,
 
+    /// Prepare the gradient pipeline after the first frame on Linux Vulkan.
+    /// Disabled by default.
+    pub warm_gradient: bool,
+
     /// If set to true, the renderer will try to perform antialiasing for some
     /// primitives.
     ///
@@ -171,6 +176,7 @@ impl Default for Settings {
             antialiasing: true,
             vsync: true,
             power_preference: PowerPreference::None,
+            warm_gradient: false,
         }
     }
 }
@@ -182,6 +188,7 @@ impl From<&crate::Settings> for Settings {
             antialiasing: settings.antialiasing,
             vsync: settings.vsync,
             power_preference: settings.power_preference,
+            warm_gradient: settings.warm_gradient,
         }
     }
 }

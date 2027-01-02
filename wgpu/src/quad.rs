@@ -211,9 +211,7 @@ impl State {
         clip: ClipRegion,
     ) {
         if !quads.gradients.is_empty() {
-            let _ = pipeline.gradient.get_or_init(|| {
-                gradient::Pipeline::new(device, pipeline.format, &pipeline.constant_layout)
-            });
+            pipeline.prepare_gradient(device);
         }
 
         if self.layers.len() <= self.prepare_layer {
@@ -333,6 +331,30 @@ impl State {
 }
 
 impl Pipeline {
+    fn prepare_gradient(&self, device: &wgpu::Device) {
+        let _ = self
+            .gradient
+            .get_or_init(|| gradient::Pipeline::new(device, self.format, &self.constant_layout));
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn warm_gradient(
+        &self,
+        device: &wgpu::Device,
+    ) -> Option<std::thread::JoinHandle<()>> {
+        if self.gradient.get().is_none() {
+            let pipeline = self.clone();
+            let device = device.clone();
+            // The first real draw shares the same OnceLock, even if spawning fails.
+            std::thread::Builder::new()
+                .name("iced gradient".into())
+                .spawn(move || pipeline.prepare_gradient(&device))
+                .ok()
+        } else {
+            None
+        }
+    }
+
     pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Pipeline {
         let constant_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("iced_wgpu::quad uniforms layout"),

@@ -15,12 +15,24 @@ pub struct Compositor {
     format: wgpu::TextureFormat,
     alpha_mode: wgpu::CompositeAlphaMode,
     engine: Engine,
+    #[cfg(target_os = "linux")]
+    gradient_worker: Option<std::thread::JoinHandle<()>>,
     settings: Settings,
     /// Whether the display is Wayland, where frame callbacks pace UI frames.
     wayland: bool,
     /// Whether `present` measures its backend stages, and the last ones.
     measure_stages: bool,
     present_stages: Option<graphics::lane::PresentStages>,
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for Compositor {
+    fn drop(&mut self) {
+        // A quick close must not leave the compiler running during driver teardown.
+        if let Some(worker) = self.gradient_worker.take() {
+            let _ = worker.join();
+        }
+    }
 }
 
 /// A surface configured by the iced window compositor.
@@ -226,6 +238,8 @@ impl Compositor {
                     lose_device_on_request(&engine);
 
                     return Ok(Compositor {
+                        #[cfg(target_os = "linux")]
+                        gradient_worker: None,
                         instance,
                         adapter,
                         format,
@@ -994,7 +1008,15 @@ impl graphics::Compositor for Compositor {
             background_color,
             self.measure_stages.then_some(&mut self.present_stages),
             on_pre_present,
-        )
+        )?;
+        // Keep compilation off both the first frame and the first animated popup.
+        #[cfg(target_os = "linux")]
+        if std::mem::take(&mut self.settings.warm_gradient)
+            && self.adapter.get_info().backend == wgpu::Backend::Vulkan
+        {
+            self.gradient_worker = self.engine.quad_pipeline.warm_gradient(&self.engine.device);
+        }
+        Ok(())
     }
 
     fn release_frame_targets(&mut self, renderer: &mut Self::Renderer) {
@@ -1047,6 +1069,10 @@ pub struct Settings {
     /// By default, it is [`backend::PowerPreference::None`].
     pub power_preference: backend::PowerPreference,
 
+    /// Prepare the gradient pipeline after the first frame on Linux Vulkan.
+    /// Disabled by default.
+    pub warm_gradient: bool,
+
     /// The antialiasing strategy that will be used for triangle primitives.
     ///
     /// By default, it is `None`.
@@ -1059,6 +1085,7 @@ impl Default for Settings {
             present_mode: wgpu::PresentMode::AutoVsync,
             backends: wgpu::Backends::all(),
             power_preference: backend::PowerPreference::None,
+            warm_gradient: false,
             antialiasing: None,
         }
     }
@@ -1088,6 +1115,7 @@ impl From<backend::Settings> for Settings {
             antialiasing: settings.antialiasing.then_some(Antialiasing::MSAAx4),
             backends,
             power_preference: settings.power_preference,
+            warm_gradient: settings.warm_gradient,
         }
     }
 }
